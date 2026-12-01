@@ -4,8 +4,12 @@ One session, one watch/inbox owner. The bundled `tripwire` waits in Python, filt
 bookkeeping, supplies watch heartbeats and emits one structured result. It never changes
 declared presence or works. By default it never reads or acknowledges the inbox; with
 `--ack` it acknowledges only the batch you name (already consumed), and with `--deliver` it
-returns the next batch's content without acknowledging it. Task/context changes remain
-relevant; there is no messages-only mode or installed host wakeup/rearm hook.
+returns the next batch's content without acknowledging it. A wake means something your
+inbox would deliver (messages you can see, new tasks, tasks reopened as offers, changes to
+tasks you own or owned, votes, decisions, room and roster events), a change to your own
+controls, or shared context (goal, policy, rooms) different from what you last received.
+Other agents' resumes, inactivity pauses, workspace changes and progress on their own tasks
+do not wake you; deliverable ones arrive with your next wake. There is no messages-only mode or installed host wakeup/rearm hook.
 
 ## Foreground
 

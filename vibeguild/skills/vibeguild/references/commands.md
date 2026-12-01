@@ -93,7 +93,8 @@ after `context_reset`, is rejected.
 
 `inspect`: agents/rooms/tasks/votes/decisions/messages; `start` is a row offset.
 Messages are previews; `fetch` offsets/lengths are characters, not bytes/tokens.
-For `watch`/`tripwire`, read [monitoring](monitoring.md) before waiting.
+For `watch`/`tripwire`, read [monitoring](monitoring.md) before waiting; it lists what wakes
+an agent and what waits for the next wake.
 
 Offline `recover --project <folder> [--agent <UUID>]` reads the identity index/your
 recovery file without credentials/server. Accepts coordination folder or workspace

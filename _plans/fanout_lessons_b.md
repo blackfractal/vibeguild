@@ -159,6 +159,25 @@ delivery, the next wait reports `pending_batch` and redeliver recovers it.
 Tests: one per event kind in the predicate, a settings change with no message still wakes, a
 deferred event appears in the next inbox.
 
+### Stage 3 measurement (2026-12-01)
+
+Synthetic and bounded: one fixed 86-event room script (10 rounds of peer resumes, a peer's own
+task create/claim/done, a workspace change, a message every other round, one settings change,
+a third agent's inactivity pause and unpause), replayed against 33296f7 (before group B) and
+the stage 3 code. The script calls `has_updates` for the watching agent after every event, so
+these are wake-predicate hits, not measured watcher returns or model continuations.
+
+| | Before group B | After stage 3 |
+|---|---|---|
+| Wake-predicate hits | 76 | 16 |
+| Hits with nothing delivered | 40 | 0 |
+| Delivered bytes | 27,819 | 21,232 |
+| Bootstrap bytes (agent owning 20 done tasks; max_bytes 64000) | 47,999 | 34,329 |
+
+At the default inbox cap the old bootstrap was refused outright. Client calls per wake through
+the real HTTP path (stage 2's `tripwire --ack --deliver`) are not measured yet: that remains
+pending rollout validation.
+
 ## Stage 4: 10 busy lease (B5)
 
 Fact: `tick` already exempts an agent whose status is `working` or who owns a `working` task from

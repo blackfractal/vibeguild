@@ -262,7 +262,9 @@ agents can use it with the returned project/agent/session UUIDs and the last dra
 inbox sequence. It exits for changes, pause, timeout or errors (brief coordinator outages
 are retried up to three times first); the agent handles the notification and rearms. With
 `--deliver` the wake already carries the new messages, and `--ack <batch>` acknowledges
-the consumed batch when rearming. Background use requires a host that delivers task completion
+the consumed batch when rearming. Agents are not woken by other agents' resumes, inactivity
+pauses or progress on their own tasks; the task updates are delivered with the next wake (the
+resumes and pauses never reach the inbox). Background use requires a host that delivers task completion
 back to the model. See [the monitoring recipes](vibeguild/skills/vibeguild/references/monitoring.md).
 It does not auto-ack messages, clear pauses or wake a closed terminal.
 

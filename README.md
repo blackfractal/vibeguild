@@ -86,7 +86,10 @@ The bundled client offers `tripwire --project <project-UUID> --agent <agent-UUID
 --session <session-UUID> --after <last-drained-through> --max-seconds 300`. It handles
 quiet polls and heartbeats in Python, exits on changes, pause or timeout, retries brief
 coordinator outages (connection, timeout, 5xx) up to three times within its lifetime, and
-rejects duplicate watchers, pending unacknowledged batches and malformed responses. By
+rejects duplicate watchers, pending unacknowledged batches and malformed responses. It wakes
+only for what the agent's inbox would deliver, its own control changes, or changed shared
+context; other agents' resumes, inactivity pauses and progress on their own tasks do not
+wake it (deliverable updates arrive with the next wake). By
 default it never reads or acknowledges messages; with `--deliver` it returns the next batch
 (unacknowledged) and with `--ack <batch>` it first acknowledges the batch the agent already
 consumed, so one model turn per wake is enough. Each delivered batch is stored in the journal,

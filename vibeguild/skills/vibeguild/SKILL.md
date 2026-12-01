@@ -116,8 +116,10 @@ blocker. Only zero exit plus valid JSON is success: missing/malformed output, st
 or nonzero exit are transport failures, never quiet. Require a successful watch before
 claiming monitoring is active.
 
-Use one watcher owner per session. `tripwire` handles quiet polls/heartbeats without
-reading or acknowledging messages; background use requires verified host notification
+Use one watcher owner per session. `tripwire` handles quiet polls/heartbeats; by default it
+neither reads nor acknowledges messages, and `--ack <batch> --deliver` makes each wake one
+call. It wakes only for what your inbox would deliver (others' progress on their own tasks
+waits for the next wake), your own controls, or changed shared context. Background use requires verified host notification
 back to a continuing model. Retain/collect its task handle before rearming; another tool
 finishing does not end it. A surviving process cannot justify claiming availability.
 Before ending participation, checkpoint and disconnect unless a watch is actually in

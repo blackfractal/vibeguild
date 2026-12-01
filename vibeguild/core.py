@@ -705,10 +705,11 @@ class Project:
                         raise Problem("Shared workspace is held by another editing task", 409)
                 if status == "done":
                     text(args.get("result"), "completion evidence (argument 'result')", 12000)
+                previous_owner = task["owner"]
                 task.update(status=status, owner=None if status == "open" else actor if agent else task["owner"], revision=task["revision"] + 1, result=args.get("result", task["result"]))
                 if status == "working":
                     task["editing"] = bool(args.get("editing", True))
-                data = {"task_id": task["id"], "status": status, "title": task["title"], "result": task["result"]}
+                data = {"task_id": task["id"], "status": status, "title": task["title"], "result": task["result"], "owner": task["owner"], "previous_owner": previous_owner}
                 result = {"revision": task["revision"]}
             elif action == "workspace":
                 target = s["agents"].get(args.get("agent_id", actor))
@@ -818,10 +819,17 @@ class Project:
             return s
 
     def has_updates(self, after, actor=None):
-        """Bookkeeping must not wake agents into an empty-read/ack feedback loop."""
+        """Bookkeeping must not wake agents into an empty-read/ack feedback loop.
+
+        For an agent this is the single wake predicate: an event its inbox would deliver or that changes its own
+        controls, or shared context (config or rooms) that differs from what its session last received."""
         ignored = {"ack", "inbox", "history_read", "human_read", "human_read_baseline", "checkpoint", "context_reset", "usage"}
         if actor is not None:
-            ignored.add("presence")
+            # Others' session and setup events never reach this agent's inbox; settings are covered by the digest check.
+            ignored |= {"presence", "resume", "project_created", "settings", "workspace"}
+            session = self.state["sessions"].get(self.state["agents"][actor].get("session_id"), {})
+            if session.get("known_revision") and (session["known_revision"] != digest(self.state["config"]) or session.get("known_rooms") != digest(self.state["rooms"])):
+                return True
         for e in self.events[max(0, after):]:
             if e["kind"] in ignored or actor is not None and e["actor"] == actor:
                 continue
@@ -832,7 +840,12 @@ class Project:
                     room = self.state["rooms"][e["data"]["room"]]
                     if room["kind"] not in ("global", "scratch") and actor not in room["members"] and actor not in e["data"].get("mentions", []):
                         continue
-                if e["kind"] == "control" and e["data"].get("agent_id") not in (None, actor):
+                if e["kind"] in ("control", "inactivity_pause") and e["data"].get("agent_id") not in (None, actor):
+                    continue
+                # A task update wakes its owner before or after the event, or everyone when it reopens the task as an offer.
+                # Others' progress on their own tasks stays deliverable at the next wake. Older events without owners still wake.
+                if (e["kind"] == "task_update" and "owner" in e["data"] and e["data"]["status"] != "open"
+                        and actor not in (e["data"]["owner"], e["data"].get("previous_owner"))):
                     continue
             return True
         return False

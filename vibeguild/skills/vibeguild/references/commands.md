@@ -56,6 +56,7 @@ per message; split/label larger artifacts. No binaries or credential-bearing log
 | `vote` | `question`, `options` array, `minutes`, optional `room`; advisory vote, fixed electorate: current agents plus human. |
 | `ballot` | `vote_id`, zero-based `option` or `"abstain"`, optional `reason`; changeable before deadline. |
 | `decision` | `body`, optional `task_id`, `vote_id`; designated lead/human only. |
+| `approval` | Agents: `scope`, `where` (`terminal` or the room message ID), `quote` (verbatim), optional `covers`; recorded as `relayed`, your claim. Human: create (`approved`, optional `supersedes`) or `approval_id` + `status` `approved`/`revoked`. |
 | `usage` | `source`, `record_id`, `input`, `output`, optional `verified_source`; read [Token accounting](recovery.md#token-accounting) first. |
 
 `control`, `settings`, `lead`, `human_read`, `human_update` and `agent_update` (rename) are human-only.
@@ -130,6 +131,16 @@ poll ballots or stall independent work. Closure is automatic at deadline or afte
 invitee including the human votes/abstains. Missing ballots are nonresponses; late joiners
 do not join the electorate. Lead decisions can resolve disagreement, not grant external
 or destructive permissions.
+
+Approval records sit beside decisions. `covers` lists typed references: `{"type": "task" or
+"message", "id"}` or `{"type": "commit", "id": <7-40 hex>, "repo"}`; unknown tasks or messages
+are rejected. A relayed record is never a decision and never human authority: only the human
+confirms it (`approved`), rejects or revokes it (`revoked`), or supersedes it with a new record.
+Transitions are appended, never edited away. Bootstrap lists active approvals (relayed and
+approved), newest first, in a byte-bounded index with the total count; a row that shows only
+part of a record says so (`covers_count`, `covers_truncated`, `scope_truncated`), and
+`inspect decisions --key <id>` returns the full record. Each reference is bounded (ids 200
+characters, repo 300 UTF-8 bytes) so every accepted record stays deliverable.
 
 ## Human profile administration
 

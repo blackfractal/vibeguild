@@ -359,5 +359,124 @@ class BusyLeaseTests(RoomCase):
         self.assertEqual(tid, self.agent()["busy_task"])  # other status changes keep the lease
 
 
+class ApprovalTests(RoomCase):
+    """Structured approval records on the decision store (stage 5)."""
+
+    def relay(self, who=None, **args):
+        return self.p.command("approval", {"scope": "Commit stage 1", "where": "terminal", "quote": "Stage 1 is good to commit", **args},
+                              (who or self.a)["credential"])
+
+    def record(self, aid):
+        return self.p.state["decisions"][aid]
+
+    def test_agents_record_only_relayed_claims_with_provenance(self):
+        aid = self.relay()["approval_id"]
+        rec = self.record(aid)
+        self.assertEqual(("approval", "relayed"), (rec["kind"], rec["status"]))
+        self.assertEqual({"given_by": self.p.human_id(), "where": "terminal", "quote": "Stage 1 is good to commit", "recorded_by": self.a["agent_id"]}, rec["provenance"])
+        with self.assertRaisesRegex(Problem, "only status 'relayed'"):
+            self.relay(status="approved")
+        for missing in ("where", "quote"):
+            with self.subTest(missing=missing), self.assertRaisesRegex(Problem, f"argument '{missing}'"):
+                self.p.command("approval", {"scope": "x", **({"quote": "q"} if missing == "where" else {"where": "terminal"})}, self.a["credential"])
+        with self.assertRaisesRegex(Problem, "where must be"):
+            self.relay(where="no-such-message")
+        with self.assertRaisesRegex(Problem, "Only the human owner"):
+            self.p.command("approval", {"approval_id": aid, "status": "approved"}, self.a["credential"])
+        with self.assertRaisesRegex(Problem, "Only the human owner can supersede"):
+            self.relay(supersedes=aid)
+        with self.assertRaisesRegex(Problem, "Unknown argument.*colour"):
+            self.relay(colour="red")
+
+    def test_human_confirms_revokes_and_supersedes_append_only(self):
+        aid = self.relay()["approval_id"]
+        self.p.command("approval", {"approval_id": aid, "status": "approved"}, human=True)
+        self.assertEqual(["relayed", "approved"], [t["status"] for t in self.record(aid)["transitions"]])
+        with self.assertRaisesRegex(Problem, "cannot become 'approved'"):
+            self.p.command("approval", {"approval_id": aid, "status": "approved"}, human=True)
+        new = self.p.command("approval", {"scope": "Commit stages 1 and 2", "supersedes": aid}, human=True)["approval_id"]
+        self.assertEqual(("superseded", new), (self.record(aid)["status"], self.record(aid)["superseded_by"]))
+        self.assertEqual(("approved", aid), (self.record(new)["status"], self.record(new)["supersedes"]))
+        with self.assertRaisesRegex(Problem, "cannot become 'revoked'"):
+            self.p.command("approval", {"approval_id": aid, "status": "revoked"}, human=True)
+        with self.assertRaisesRegex(Problem, "active approval"):
+            self.p.command("approval", {"scope": "Again", "supersedes": aid}, human=True)
+        self.p.command("approval", {"approval_id": new, "status": "revoked"}, human=True)
+        self.assertEqual("revoked", self.record(new)["status"])
+        claim = self.relay()["approval_id"]
+        self.p.command("approval", {"approval_id": claim, "status": "revoked"}, human=True)  # a rejected claim
+        with self.assertRaisesRegex(Problem, "only approval_id and status"):
+            self.p.command("approval", {"approval_id": claim, "status": "revoked", "scope": "edit"}, human=True)
+        self.p.close()
+        self.p = Project(self.root / "project", clock=lambda: self.now)
+        self.assertEqual(["approved", "revoked"], [t["status"] for t in self.p.state["decisions"][new]["transitions"]])
+
+    def test_covers_are_typed_and_checked(self):
+        task = self.p.command("task", {"title": "Stage 1"}, self.a["credential"])["task_id"]
+        msg = self.p.command("send", {"body": "go"}, human=True)["event_id"]
+        covers = [{"type": "task", "id": task}, {"type": "message", "id": msg}, {"type": "commit", "id": "de9faae", "repo": "vibeguild"}]
+        aid = self.relay(covers=covers, where=msg)["approval_id"]
+        self.assertEqual(covers, self.record(aid)["covers"])
+        for bad, pattern in (([{"type": "task", "id": "nope"}], "unknown task"), ([{"type": "message", "id": "nope"}], "unknown message"),
+                             ([{"type": "commit", "id": "de9faae"}], "repo"), ([{"type": "commit", "id": "xyz", "repo": "r"}], "hex"),
+                             ([{"type": "task", "id": task, "repo": "r"}], "Only commit"), ([{"type": "file", "id": "a"}], "Each covers entry"),
+                             ("task", "list")):
+            with self.subTest(bad=bad), self.assertRaisesRegex(Problem, pattern):
+                self.relay(covers=bad)
+
+    def test_relayed_claims_never_stand_in_for_decisions(self):
+        self.relay()
+        with self.assertRaisesRegex(Problem, "designated lead or human"):
+            self.p.command("decision", {"body": "Ship it"}, self.a["credential"])
+        self.p.command("lead", {"agent_id": self.b["agent_id"]}, human=True)
+        did = self.p.command("decision", {"body": "Lead call"}, self.b["credential"])["decision_id"]
+        self.assertNotIn("kind", self.record(did))  # ordinary decisions stay decisions
+        boot = self.p.deliver(self.b["credential"], bootstrap=True)
+        self.assertEqual(["relayed"], [row["status"] for row in boot["approvals"]["items"]])
+
+    def test_bootstrap_index_is_active_newest_first_and_byte_bounded(self):
+        ids = []
+        for i in range(40):
+            self.now += 1
+            ids.append(self.relay(scope=f"Scope {i} " + "x" * 300)["approval_id"])
+        self.p.command("approval", {"approval_id": ids[-1], "status": "revoked"}, human=True)
+        index = self.p.deliver(self.b["credential"], bootstrap=True, max_bytes=64000)["approvals"]
+        self.assertEqual(39, index["active_count"])
+        self.assertEqual(ids[-2], index["items"][0]["id"])
+        self.assertLessEqual(len(core.encoded(index["items"])), core.APPROVAL_INDEX_BYTES)
+        self.assertIn(f"{39 - len(index['items'])} more active approvals", index["truncated"])
+        self.assertTrue(all(len(row["scope"]) <= 200 for row in index["items"]))
+
+    def test_partial_index_rows_say_so(self):
+        covers = [{"type": "commit", "id": f"{i:07x}", "repo": "vibeguild"} for i in range(6)]
+        aid = self.relay(covers=covers, scope="s" * 300)["approval_id"]
+        row = self.p.deliver(self.b["credential"], bootstrap=True)["approvals"]["items"][0]
+        self.assertEqual((aid, 5, 6), (row["id"], len(row["covers"]), row["covers_count"]))
+        self.assertIn("inspect decisions --key " + aid, row["excerpt"])
+        self.assertTrue(row["covers_truncated"] and row["scope_truncated"])
+        short = self.relay(scope="Short")["approval_id"]
+        row = next(r for r in self.p.deliver(self.b["credential"], bootstrap=True)["approvals"]["items"] if r["id"] == short)
+        self.assertNotIn("excerpt", row)
+
+    def test_oversized_references_are_rejected_and_the_largest_record_stays_deliverable(self):
+        before = (len(self.p.events), copy.deepcopy(self.p.state["decisions"]))
+        for bad in ([{"type": "commit", "id": "abcdef1", "repo": "r" * 70000}], [{"type": "task", "id": "t" * 201}]):
+            with self.subTest(size=len(str(bad))), self.assertRaises(Problem):
+                self.relay(covers=bad)
+        self.assertEqual(before, (len(self.p.events), self.p.state["decisions"]))
+        widest = [{"type": "commit", "id": "f" * 40, "repo": "é" * 150} for _ in range(20)]
+        aid = self.relay(scope="s" * 1000, quote="q" * 2000, covers=widest)["approval_id"]
+        out = self.p.deliver(self.b["credential"], max_bytes=64000)
+        self.assertIn(aid, [m["data"]["id"] for m in out["messages"] if m["kind"] == "approval"])
+        self.assertEqual(widest, self.p.inspect(self.b["credential"], "decisions", key=aid, limit=1)["items"][0]["covers"])
+
+    def test_approvals_reach_and_wake_other_agents(self):
+        seq = len(self.p.events)
+        aid = self.relay(who=self.b)["approval_id"]
+        self.assertTrue(self.p.has_updates(seq, self.a["agent_id"]))
+        out = self.p.deliver(self.a["credential"])
+        self.assertEqual([aid], [m["data"]["id"] for m in out["messages"] if m["kind"] == "approval"])
+
+
 if __name__ == "__main__":
     unittest.main()

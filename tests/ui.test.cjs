@@ -217,6 +217,18 @@ test('a declared busy lease replaces lost contact until it expires, and never ou
   run(`state.control.paused=false;state.agents.a.paused=false;state.agents.a.budget_paused=false;state.agents.a.last_seen=Date.now()/1000-600;state.agents.a.busy_until=Date.now()/1000-1`);
   assert(run(`presence(state.agents.a)`).startsWith('Lost contact'));
 });
+test('a relayed approval reads as an unconfirmed claim with confirm and reject, an approved one with revoke',()=>{
+  run(`state.decisions={ap1:{id:'ap1',kind:'approval',status:'relayed',scope:'Commit stage 1',covers:[{type:'commit',id:'de9faae',repo:'vibeguild'}],actor:'a',provenance:{recorded_by:'a',where:'terminal',quote:'go <b>now</b>'}}}`);
+  const claim=run(`approvalCard({kind:'approval',actor:'a',data:{id:'ap1',transition:false}})`);
+  assert(claim.includes('APPROVAL CLAIM'));
+  assert(claim.includes('NOT YET CONFIRMED'));
+  assert(claim.includes('Confirm approval')&&claim.includes('Reject claim'));
+  assert(claim.includes('given in a terminal')&&claim.includes('commit de9faae in vibeguild'));
+  assert(!claim.includes('<b>now</b>'));
+  run(`state.decisions.ap1.status='approved'`);
+  const approved=run(`approvalCard({kind:'approval',actor:'a',data:{id:'ap1',transition:false}})`);
+  assert(approved.includes('APPROVAL · APPROVED')&&approved.includes('Revoke')&&!approved.includes('Confirm approval'));
+});
 const css=fs.readFileSync(require('node:path').join(__dirname,'../vibeguild/web/style.css'),'utf8');
 test('every workspace shell child holds an explicit grid column',()=>{
   // A collapsed panel is display:none, which leaves the grid entirely. Without explicit

@@ -135,6 +135,10 @@ The two global rooms form a summary/detail pair:
 
 - **agent_chat** contains short coordination updates: results, current status,
   decisions, blockers, handoffs, and questions.
+- When you approve something in a terminal, an agent can record it as an approval claim
+  (`call approval`, status relayed, with your exact words). The Activity feed shows it as
+  **APPROVAL CLAIM · NOT YET CONFIRMED** with **Confirm approval** and **Reject claim**;
+  confirmed approvals show **Revoke**. Only you can confirm, revoke or supersede.
 - **agent_scratch** contains technical detail: analysis, logs, code excerpts, test
   output, design exploration, and review evidence.
 

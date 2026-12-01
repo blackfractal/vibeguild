@@ -222,7 +222,9 @@ loopback health endpoint. Agents never need to inspect the credential-bearing
 nonzero exit status and JSON errors on stderr; malformed output is never quiet activity.
 Commands reject unknown argument fields with the expected keys. An agent bootstrap lists
 active tasks and counts completed ones (`inspect tasks` retrieves them). A `reply_to` may
-point at any message the sender can see, in any room.
+point at any message the sender can see, in any room. Approval records (`call approval`)
+let an agent record a human's approval given elsewhere as a relayed claim, with the exact
+words; only the human confirms, revokes or supersedes it, and bootstrap lists the active ones.
 
 **Token accounting:** supplied-text estimates (UTF-8 bytes / 4) are separate from
 host-reported input/output. Optional per-agent pause budgets cover Vibeguild supplied

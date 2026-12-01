@@ -34,10 +34,12 @@ ACTION_KEYS = {
     "checkpoint": ("body", "pending"), "presence": ("status", "reason", "responding_to", "pending", "busy_until", "busy_task"),
     "context_reset": ("pending",), "ack": ("batch_id", "pending"), "task": ("title", "description"),
     "task_update": ("task_id", "revision", "status", "result", "editing"), "workspace": ("agent_id", "path"),
-    "decision": ("body", "task_id", "vote_id"), "vote": ("question", "options", "minutes", "room"),
+    "decision": ("body", "task_id", "vote_id"),
+    "approval": ("approval_id", "status", "scope", "covers", "where", "quote", "supersedes"), "vote": ("question", "options", "minutes", "room"),
     "ballot": ("vote_id", "option", "reason"), "usage": ("source", "record_id", "input", "output", "verified_source")}
 PAUSED_INSTRUCTION = "Checkpoint, acknowledge paused, then watch controls. Do not work or vote."
 BUSY_FIELDS = ("busy_until", "busy_task", "busy_since")
+APPROVAL_INDEX_BYTES = 4000
 BUSY_MAX_SECONDS = 4 * 3600
 COLLECTIONS = ("agents", "rooms", "tasks", "votes", "sessions", "decisions", "usage", "reads")
 ROOM_GUIDANCE = {
@@ -754,6 +756,8 @@ class Project:
                             "governance_revision": s["config"].get("governance_revision", 0), "task_id": args.get("task_id"), "vote_id": args.get("vote_id")}
                 s["decisions"][did] = decision
                 data, result = decision, {"decision_id": did}
+            elif action == "approval":
+                data, result = self._approval(s, args, actor, human, now)
             elif action == "vote":
                 options = args.get("options", [])
                 if not isinstance(options, list) or not 2 <= len(options) <= 10 or any(not isinstance(o, str) for o in options):
@@ -803,6 +807,90 @@ class Project:
             if agent:
                 agent["last_seen"] = now
             return self._commit(kind, actor, data, s, key, result)
+
+    def _approval(self, s, args, actor, human, now):
+        """Structured approval records, kept with decisions (kind "approval").
+
+        An agent may only record what the human said elsewhere (status relayed: the agent's claim). Only the human
+        owner approves, supersedes or revokes. Every transition is its own journal event; records are never deleted."""
+        if args.get("approval_id") is not None:
+            if not human:
+                raise Problem("Only the human owner can approve, revoke or supersede an approval record", 403)
+            record = s["decisions"].get(args["approval_id"])
+            if not record or record.get("kind") != "approval":
+                raise Problem("Unknown approval record (argument 'approval_id')", 404)
+            status = args.get("status")
+            if set(args) - {"approval_id", "status"}:
+                raise Problem("A transition takes only approval_id and status")
+            allowed = {"relayed": ("approved", "revoked"), "approved": ("revoked",)}.get(record["status"], ())
+            if status not in allowed:
+                raise Problem(f"An approval that is {record['status']} cannot become {status!r} (argument 'status'); allowed: {', '.join(allowed) or 'none'}", 409)
+            record["status"] = status
+            record["transitions"].append({"status": status, "by": actor, "at": now})
+            return {"approval_id": record["id"], "status": status, "scope": record["scope"], "transition": True}, {"approval_id": record["id"], "status": status}
+        status = args.get("status", "approved" if human else "relayed")
+        if status != ("approved" if human else "relayed"):
+            raise Problem("Agents record only status 'relayed' (their claim of what the human said); the human owner records 'approved' (argument 'status')", 403)
+        scope = text(args.get("scope"), "approval scope (argument 'scope')", 1000)
+        covers = args.get("covers", [])
+        if not isinstance(covers, list) or len(covers) > 20:
+            raise Problem("covers must be a list of at most 20 typed references (argument 'covers')")
+        for ref in covers:
+            kind = ref.get("type") if isinstance(ref, dict) else None
+            if kind not in ("task", "message", "commit") or set(ref) - {"type", "id", "repo"} or not isinstance(ref.get("id"), str) or len(ref["id"]) > 200:
+                raise Problem("Each covers entry is {type: task|message|commit, id, repo for commits} (argument 'covers')")
+            if kind == "task" and ref["id"] not in s["tasks"] or kind == "message" and not any(m["id"] == ref["id"] and m["kind"] == "message" for m in self.messages):
+                raise Problem(f"covers names an unknown {kind}: {ref['id']}", 404)
+            if kind == "commit" and (not re.fullmatch(r"[0-9a-f]{7,40}", ref["id"]) or not isinstance(ref.get("repo"), str) or not ref["repo"].strip()
+                                     or len(ref["repo"].encode("utf-8")) > 300):
+                raise Problem("A commit reference needs a 7-40 character hex id and its repo, at most 300 UTF-8 bytes (argument 'covers')")
+            if kind != "commit" and "repo" in ref:
+                raise Problem("Only commit references take a repo (argument 'covers')")
+        where = args.get("where")
+        if not human or where is not None:
+            if where != "terminal" and not any(m["id"] == where and m["kind"] == "message" for m in self.messages):
+                raise Problem("where must be 'terminal' or the ID of the room message that gave the approval (argument 'where')")
+        quote = args.get("quote")
+        if not human or quote is not None:
+            quote = text(quote, "the human's words, verbatim (argument 'quote')", 2000)
+        supersedes = args.get("supersedes")
+        if supersedes is not None:
+            if not human:
+                raise Problem("Only the human owner can supersede an approval (argument 'supersedes')", 403)
+            old = s["decisions"].get(supersedes)
+            if not old or old.get("kind") != "approval" or old["status"] not in ("relayed", "approved"):
+                raise Problem("supersedes must name an active approval record", 409)
+        aid = uid()
+        record = {"id": aid, "kind": "approval", "status": status, "scope": scope, "covers": covers, "actor": actor, "at": now,
+                  "provenance": {"given_by": self.human_id(), "where": where, "quote": quote, "recorded_by": actor},
+                  "supersedes": supersedes, "transitions": [{"status": status, "by": actor, "at": now}]}
+        s["decisions"][aid] = record
+        if supersedes is not None:
+            old = s["decisions"][supersedes]
+            old.update(status="superseded", superseded_by=aid)
+            old["transitions"].append({"status": "superseded", "by": actor, "at": now, "superseded_by": aid})
+        return {**record, "transition": False}, {"approval_id": aid, "status": status}
+
+    def approval_index(self, state):
+        """Active approvals for bootstrap, newest first, byte-bounded; full records via inspect decisions."""
+        active = sorted((d for d in state["decisions"].values() if d.get("kind") == "approval" and d["status"] in ("relayed", "approved")),
+                        key=lambda d: d["at"], reverse=True)
+        rows = []
+        for d in active:
+            row = {"id": d["id"], "status": d["status"], "scope": d["scope"][:200], "covers": d["covers"][:5], "covers_count": len(d["covers"])}
+            if len(d["covers"]) > 5:
+                row["covers_truncated"] = True
+            if len(d["scope"]) > 200:
+                row["scope_truncated"] = True
+            if len(d["scope"]) > 200 or len(d["covers"]) > 5:
+                row["excerpt"] = "Partial row; inspect decisions --key " + d["id"] + " returns the full record."
+            if len(encoded(rows + [row])) > APPROVAL_INDEX_BYTES:
+                break
+            rows.append(row)
+        index = {"active_count": len(active), "items": rows, "full_records": "inspect decisions --key <id>"}
+        if len(rows) < len(active):
+            index["truncated"] = f"{len(active) - len(rows)} more active approvals; retrieve them with inspect decisions."
+        return index
 
     def _new_session(self, s, agent, now):
         token = secrets.token_urlsafe(32)
@@ -1011,6 +1099,7 @@ class Project:
                 if out["completed_task_count"]:
                     out["completed_tasks_hint"] = "Completed tasks are omitted; retrieve them with inspect tasks."
                 out["open_votes"] = [v for v in s["votes"].values() if v["status"] == "open" and actor in v["electorate"] and actor not in v["ballots"]]
+                out["approvals"] = self.approval_index(s)
                 out["room_guidance"] = copy.deepcopy(ROOM_GUIDANCE)
             # Never silently omit required shared context. Request an explicit larger
             # bootstrap if it will not fit; messages remain independently paginated.
@@ -1018,7 +1107,7 @@ class Project:
                 raise Problem("Bootstrap/context exceeds this inbox cap. Retry with --max-bytes 64000; shorten completed-task checkpoints/context if still too large.", 413)
             through = aa.get("cursor", 0)
             for e in self.events[through:]:
-                relevant = (e["kind"] == "message" and e["actor"] != actor and (e["data"].get("room") in room_ids or actor in e["data"].get("mentions", []))) or e["kind"] in ("vote", "ballot", "votes_closed", "decision", "task", "task_update", "lead", "room", "register", "agent_update", "human_update")
+                relevant = (e["kind"] == "message" and e["actor"] != actor and (e["data"].get("room") in room_ids or actor in e["data"].get("mentions", []))) or e["kind"] in ("vote", "ballot", "votes_closed", "decision", "approval", "task", "task_update", "lead", "room", "register", "agent_update", "human_update")
                 if relevant:
                     item = self.public_event(e)
                     item.get("data", {}).pop("human_mentions", None)

@@ -179,4 +179,6 @@ ownership issues; reconcile authorized handoffs without bypassing host guards.
 A human decision given outside the room (for example in your terminal) is valid. Record it
 in the room for provenance: quote it verbatim, say where it was given and what it covers,
 then cite that message ID in files and handoffs. A relayed quote is your claim until the
-human confirms it; the record never asks the human to approve again.
+human confirms it; the record never asks the human to approve again. `call approval` stores
+it as a structured `relayed` record (scope, where, verbatim quote, typed covers) that the
+human can confirm or revoke; see [commands](references/commands.md).

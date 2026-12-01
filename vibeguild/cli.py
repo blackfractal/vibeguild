@@ -152,6 +152,7 @@ def parser():
     doctor = sub.add_parser("doctor")
     doctor.add_argument("--project")
     sub.add_parser("ping", help="Check coordinator health without reading a credential")
+    sub.add_parser("stop", help="Human owner: stop the coordinator for this --home (closes its projects)")
     recover = sub.add_parser("recover", help="Read the project/agent recovery file, even when the coordinator is offline")
     recover.add_argument("--project", required=True, help="Coordination folder or workspace containing .vibeguild")
     recover.add_argument("--agent", help="Your immutable agent UUID; omit to read the identity index")
@@ -237,7 +238,30 @@ def main(argv=None):
             finally:
                 server.server_close()
                 server.app.close()
+            print("Vibeguild coordinator stopped.", flush=True)
             return
+        if args.command == "stop":
+            try:
+                endpoint = json.loads((home() / "endpoint.json").read_text("utf-8"))
+            except (OSError, ValueError) as exc:
+                raise Problem("No coordinator endpoint for this --home: " + str(exc))
+            try:
+                request(endpoint, "/api/shutdown", {}, timeout=10)
+            except Problem as exc:
+                if exc.kind != "transport":
+                    raise
+                print(json.dumps({"stopped": True, "was_running": False, "home": str(home())}, indent=2))
+                return
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                try:
+                    with urllib.request.urlopen(endpoint["url"] + "/api/health", timeout=1):
+                        pass
+                except OSError:
+                    print(json.dumps({"stopped": True, "was_running": True, "home": str(home())}, indent=2))
+                    return
+                time.sleep(.2)
+            raise Problem("Shutdown was requested but the coordinator still answers after 10 seconds")
         if args.command == "ping":
             try:
                 public_endpoint = json.loads((home() / "endpoint-public.json").read_text("utf-8"))

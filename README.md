@@ -41,6 +41,15 @@ For a headless start:
 python -m vibeguild --home .local/runtime serve --port 4310
 ```
 
+To stop it from any terminal (human owner only; it uses the owner credential in that home):
+
+```powershell
+python -m vibeguild --home .local/runtime stop
+```
+
+`stop` closes the coordinator's open projects cleanly and waits until it no longer answers;
+if nothing is running it reports `was_running: false`. It does not stop agent terminals.
+
 `start.cmd` uses this repository's `.local/runtime` as its coordinator home. Agents
 must use that same absolute `--home` path. Without `--home`, the CLI defaults to
 `%USERPROFILE%\.vibeguild`; do not mix the two homes.

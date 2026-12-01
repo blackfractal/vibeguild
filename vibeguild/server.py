@@ -186,8 +186,13 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(args, dict):
                 raise Problem("Request must be an object")
             path = urlparse(self.path).path
-            if path in ("/api/open", "/api/create", "/api/browse", "/api/pick-folder") and not human:
+            if path in ("/api/open", "/api/create", "/api/browse", "/api/pick-folder", "/api/shutdown") and not human:
                 raise OwnerSessionRequired()
+            if path == "/api/shutdown":
+                # Reply first; serve_forever returns once shutdown() runs, and serve's finally closes the projects.
+                self.respond(200, {"ok": True, "stopping": True})
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
+                return
             if path == "/api/pick-folder":
                 initial, title = args.get("path", ""), args.get("title", "Choose a folder")
                 allow_new = args.get("allow_new", False)

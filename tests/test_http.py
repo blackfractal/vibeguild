@@ -289,6 +289,22 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(0, cleared.returncode, cleared.stderr)
         self.assertEqual([], agent()["pending"])
 
+    def test_stop_command_shuts_down_only_for_the_owner(self):
+        agent = self.cmd("register", {"handle": "stopper"})
+        status, _, body = self.request("/api/shutdown", {}, {"Authorization": "Bearer " + agent["credential"]}, owner=False)
+        self.assertEqual(401, status)
+        self.assertEqual(200, self.request("/api/health", owner=False)[0])
+        stop = lambda: subprocess.run([sys.executable, "-m", "vibeguild", "--home", str(self.root / "runtime"), "stop"],
+                                      cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=30)
+        first = stop()
+        self.assertEqual(0, first.returncode, first.stderr)
+        self.assertEqual({"stopped": True, "was_running": True}, {k: v for k, v in json.loads(first.stdout).items() if k != "home"})
+        self.thread.join(5)
+        self.assertFalse(self.thread.is_alive())
+        again = stop()
+        self.assertEqual(0, again.returncode, again.stderr)
+        self.assertFalse(json.loads(again.stdout)["was_running"])
+
     def test_installed_tripwire_and_folder_identity_without_owner_auth(self):
         installed = subprocess.run([sys.executable, "-m", "vibeguild", "install-skill", "--dest", str(self.root / "skills")],
                                    cwd=ROOT, capture_output=True, text=True, encoding="utf-8")

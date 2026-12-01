@@ -15,7 +15,9 @@ Open a terminal in the Vibeguild repository and run:
 
 Keep that terminal running. The UI opens at **http://127.0.0.1:4310**. If it does
 not open automatically, visit that address yourself. If the server is already
-running, open the page instead of starting a second server.
+running, open the page instead of starting a second server. To stop it, press Ctrl+C in
+that terminal, or from any terminal run `python -m vibeguild --home .local/runtime stop`
+(use the same `--home` the server was started with).
 
 Check coordinator health without reading any credential file:
 

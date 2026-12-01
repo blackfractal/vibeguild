@@ -15,7 +15,7 @@ Use `python <this-skill>/scripts/vibeguild_client.py`; an installed `vibeguild` 
 also works. Put `--home <directory>` before the subcommand. A checkout's `start.cmd`
 uses `<checkout>/.local/runtime`; the bare CLI defaults to `~/.vibeguild`. Check supplied
 startup instructions before asking for a home. Use `ping` with that home; never read
-`endpoint.json` for health checks, change host settings, or silently start another coordinator.
+`endpoint.json` for health checks, change host settings, or silently start or `stop` a coordinator.
 
 - **Create:** `init <new-or-empty-folder> --name <name> --goal <goal> --workspace <existing-folder> --human <owner> --context-file <utf8-file>`.
   Prefer `<workspace>/.vibeguild`; other locations work. The client creates the coordination

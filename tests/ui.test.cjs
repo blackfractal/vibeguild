@@ -199,6 +199,24 @@ test('stale working agents are warned while explicit disconnect is a clean signo
   run(`state.agents.a.status='disconnected';state.agents.a.signed_off_at=Date.now()/1000`);
   assert.equal(run(`presence(state.agents.a)`).startsWith('Signed off'),true);
 });
+test('a declared busy lease replaces lost contact until it expires, and never outranks a pause',()=>{
+  run(`state.control={paused:false,revision:4};state.agents.a.status='working';state.agents.a.paused=false;state.agents.a.budget_paused=false;delete state.agents.a.signed_off_at;state.agents.a.last_seen=Date.now()/1000-600;state.agents.a.busy_until=Date.now()/1000+3600;render()`);
+  const label=run(`presence(state.agents.a)`);
+  assert(label.startsWith('Busy until '),label);
+  assert(label.includes('(declared) · last contact '),label);
+  assert(!node('#app').innerHTML.includes('Lost contact while working'));
+  assert(run(`state.agents.a.last_seen=Date.now()/1000;presence(state.agents.a)`).startsWith('Working · busy until '));
+  assert.equal(run(`state.agents.a.paused=true;presence(state.agents.a)`),'Working · pause requested');
+  assert.equal(run(`state.agents.a.paused=false;state.control.paused=true;presence(state.agents.a)`),'Working · pause pending');
+  for(const [flag,expected] of [['state.control.paused=true','Working · pause pending'],['state.agents.a.paused=true','Working · pause requested'],['state.agents.a.budget_paused=true','Working · token budget paused']]){
+    run(`state.control.paused=false;state.agents.a.paused=false;state.agents.a.budget_paused=false;state.agents.a.last_seen=Date.now()/1000-600;state.agents.a.busy_until=Date.now()/1000+3600;${flag};render()`);
+    const shown=run(`presence(state.agents.a)`);
+    assert(shown.startsWith(expected+' · last contact '),shown);
+    assert(!node('#app').innerHTML.includes('Lost contact while working'));
+  }
+  run(`state.control.paused=false;state.agents.a.paused=false;state.agents.a.budget_paused=false;state.agents.a.last_seen=Date.now()/1000-600;state.agents.a.busy_until=Date.now()/1000-1`);
+  assert(run(`presence(state.agents.a)`).startsWith('Lost contact'));
+});
 const css=fs.readFileSync(require('node:path').join(__dirname,'../vibeguild/web/style.css'),'utf8');
 test('every workspace shell child holds an explicit grid column',()=>{
   // A collapsed panel is display:none, which leaves the grid entirely. Without explicit

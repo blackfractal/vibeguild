@@ -282,5 +282,82 @@ class WakePredicateTests(RoomCase):
         self.assertEqual([sent], [m["id"] for m in self.p.deliver(self.a["credential"])["messages"]])
 
 
+class BusyLeaseTests(RoomCase):
+    """A declared, expiring busy lease for display only (stage 4)."""
+
+    def agent(self):
+        return self.p.state["agents"][self.a["agent_id"]]
+
+    def own_task(self):
+        tid = self.p.command("task", {"title": "Long run"}, self.a["credential"])["task_id"]
+        self.p.command("task_update", {"task_id": tid, "revision": 1, "status": "working", "editing": False}, self.a["credential"])
+        return tid
+
+    def lease(self, **args):
+        return self.p.command("presence", {"status": "working", "busy_until": self.now + 3600, **args}, self.a["credential"])
+
+    def test_lease_is_bounded_and_tied_to_an_owned_active_task(self):
+        for bad in (self.now - 1, self.now + 4 * 3600 + 1, "soon", True):
+            with self.subTest(bad=bad), self.assertRaisesRegex(Problem, "busy_until"):
+                self.p.command("presence", {"busy_until": bad}, self.a["credential"])
+        other = self.p.command("task", {"title": "Not mine"}, self.b["credential"])["task_id"]
+        with self.assertRaisesRegex(Problem, "busy_task"):
+            self.lease(busy_task=other)
+        with self.assertRaisesRegex(Problem, "busy_task goes with busy_until"):
+            self.p.command("presence", {"busy_task": other}, self.a["credential"])
+        tid = self.own_task()
+        self.lease(busy_task=tid)
+        self.assertEqual((self.now + 3600, tid), (self.agent()["busy_until"], self.agent()["busy_task"]))
+        heartbeat = self.p._heartbeat(self.agent())
+        self.assertEqual(self.now + 3600, heartbeat["busy_until"])
+        self.assertIn("busy lease", heartbeat["meaning"])
+
+    def test_lease_never_refreshes_contact_or_changes_inactivity(self):
+        self.lease()
+        seen = self.agent()["last_seen"]
+        self.now += 1800
+        self.p.tick()
+        self.assertEqual(seen, self.agent()["last_seen"])
+        self.p.command("presence", {"status": "waiting"}, self.a["credential"])
+        seen = self.agent()["last_seen"]
+        self.now += self.p.state["config"]["policy"]["agent_inactivity_minutes"] * 60 + 1
+        self.p.tick()
+        self.assertTrue(self.agent()["paused"])  # the lease does not exempt a waiting agent from the inactivity pause
+
+    def test_lease_cannot_be_set_or_renewed_while_paused(self):
+        self.lease()
+        for pause in ({"agent_id": self.a["agent_id"], "paused": True}, {"paused": True}):
+            with self.subTest(pause=pause):
+                self.p.command("control", pause, human=True)
+                with self.assertRaisesRegex(Problem, "while paused"):
+                    self.lease()
+                self.p.command("control", {**pause, "paused": False}, human=True)
+        self.p.command("settings", {"policy": {"token_budget": self.agent()["token_estimate"]}}, human=True)
+        self.assertTrue(self.agent()["budget_paused"])
+        with self.assertRaisesRegex(Problem, "while paused"):
+            self.lease()
+        self.p.command("presence", {"busy_until": None}, self.a["credential"])
+        self.assertNotIn("busy_until", self.agent())
+
+    def test_lease_clears_on_disconnect_session_replacement_and_task_end(self):
+        self.lease()
+        self.p.command("presence", {"status": "disconnected"}, self.a["credential"])
+        self.assertNotIn("busy_until", self.agent())
+        self.a = {**self.a, **self.p.command("resume", {"agent_id": self.a["agent_id"]}, human=True)}
+        self.lease()
+        self.a = {**self.a, **self.p.command("resume", {"agent_id": self.a["agent_id"], "takeover": True}, human=True)}
+        self.assertNotIn("busy_until", self.agent())
+        for end in ("done", "open"):
+            with self.subTest(end=end):
+                tid = self.own_task()
+                self.lease(busy_task=tid)
+                self.p.command("task_update", {"task_id": tid, "revision": 2, "status": end, **({"result": "Evidence"} if end == "done" else {})}, self.a["credential"])
+                self.assertNotIn("busy_until", self.agent())
+        tid = self.own_task()
+        self.lease(busy_task=tid)
+        self.p.command("task_update", {"task_id": tid, "revision": 2, "status": "blocked", "result": "Waiting"}, self.a["credential"])
+        self.assertEqual(tid, self.agent()["busy_task"])  # other status changes keep the lease
+
+
 if __name__ == "__main__":
     unittest.main()

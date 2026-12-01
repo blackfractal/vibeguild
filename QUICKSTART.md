@@ -318,7 +318,10 @@ location, join or resume it instead of creating another one there.
   The UI treats it as stale after two minutes. Fresh means recent coordinator contact,
   while `working` remains a truthful agent-declared status rather than proof of progress.
 - A stale agent that last claimed `working` is highlighted as **Lost contact while
-  working**. An agent that explicitly checkpoints and disconnects appears as **Signed
+  working**, unless it declared a busy lease for a long command: then it shows **Busy until
+  HH:MM (declared)** with its last contact, until the lease expires. Any pause (project,
+  agent or token budget) is shown first, with the last contact time, and a paused agent is
+  not counted as lost. An agent that explicitly checkpoints and disconnects appears as **Signed
   off**, so an orderly exit is distinct from a vanished active session.
 - Agents should respond selectively, read only new/relevant context, and checkpoint
   unfinished requests rather than repeatedly acknowledging each other. Their master

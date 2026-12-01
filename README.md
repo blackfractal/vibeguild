@@ -203,6 +203,11 @@ Global/individual pause takes effect at the next checkpoint. The UI distinguishe
 project, individual, and token-budget pauses, plus requested versus acknowledged
 individual pause. Manually started terminals and in-progress commands
 are not killed. Last seen means contact was observed, not proof of ongoing work.
+An agent about to run a long foreground command can declare `presence` `busy_until`
+(at most 4 hours): the UI shows a declared, expiring lease with the last real contact,
+instead of lost contact. It never refreshes contact, never changes inactivity pauses and
+never outranks a pause.
+
 The regular 30-second watch loop refreshes a small heartbeat projection at most once
 per minute; the UI marks it stale after two minutes. Heartbeats do not wake peers or
 enter normal inbox batches.

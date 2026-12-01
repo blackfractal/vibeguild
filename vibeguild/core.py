@@ -31,12 +31,14 @@ ACTION_KEYS = {
     "send": ("body", "room", "reply_to"), "note": ("body", "room", "reply_to"), "human_read": ("room",), "join_room": ("room",),
     "control": ("agent_id", "paused", "reason"), "lead": ("agent_id",),
     "settings": ("name", "goal", "workspace", "general_context", "policy", "notifications"),
-    "checkpoint": ("body", "pending"), "presence": ("status", "reason", "responding_to", "pending"),
+    "checkpoint": ("body", "pending"), "presence": ("status", "reason", "responding_to", "pending", "busy_until", "busy_task"),
     "context_reset": ("pending",), "ack": ("batch_id", "pending"), "task": ("title", "description"),
     "task_update": ("task_id", "revision", "status", "result", "editing"), "workspace": ("agent_id", "path"),
     "decision": ("body", "task_id", "vote_id"), "vote": ("question", "options", "minutes", "room"),
     "ballot": ("vote_id", "option", "reason"), "usage": ("source", "record_id", "input", "output", "verified_source")}
 PAUSED_INSTRUCTION = "Checkpoint, acknowledge paused, then watch controls. Do not work or vote."
+BUSY_FIELDS = ("busy_until", "busy_task", "busy_since")
+BUSY_MAX_SECONDS = 4 * 3600
 COLLECTIONS = ("agents", "rooms", "tasks", "votes", "sessions", "decisions", "usage", "reads")
 ROOM_GUIDANCE = {
     "agent_chat": "Coordination only: concise status, conclusions, decisions, blockers, and requests. Put technical detail in agent_scratch and cite its message UUID.",
@@ -326,7 +328,8 @@ class Project:
                 "signed_off_at": agent.get("signed_off_at"), "signoff_reason": agent.get("signoff_reason"),
                 "responding_to": agent.get("responding_to"), "responding_room": agent.get("responding_room"),
                 "responding_expires_at": agent.get("responding_expires_at"),
-                "meaning": "Recent coordinator contact; status is agent-declared and is not proof that work continues."}
+                "busy_until": agent.get("busy_until"), "busy_task": agent.get("busy_task"), "busy_since": agent.get("busy_since"),
+                "meaning": "Recent coordinator contact; status and any busy lease are agent-declared and are not proof that work continues."}
 
     def set_recovery_home(self, location):
         with self.lock:
@@ -627,12 +630,30 @@ class Project:
                     if status not in ("working", "waiting", "blocked", "paused", "disconnected", "ready"):
                         raise Problem("Invalid agent status")
                     agent["status"] = status
+                    if "busy_task" in args and "busy_until" not in args:
+                        raise Problem("busy_task goes with busy_until")
+                    if "busy_until" in args:
+                        # A declared, expiring lease for display only: it never refreshes last_seen later, never
+                        # changes inactivity exemptions and is never set or renewed while any pause applies.
+                        if args["busy_until"] is None:
+                            for key_name in BUSY_FIELDS:
+                                agent.pop(key_name, None)
+                        else:
+                            if s["control"]["paused"] or agent.get("paused") or agent.get("budget_paused"):
+                                raise Problem("Cannot declare busy while paused", 409)
+                            until = number(args["busy_until"], "busy end time, epoch seconds (argument 'busy_until')", now + 1, now + BUSY_MAX_SECONDS)
+                            task_id = args.get("busy_task")
+                            if task_id is not None and not (task_id in s["tasks"] and s["tasks"][task_id]["owner"] == actor and s["tasks"][task_id]["status"] not in ("done", "open")):
+                                raise Problem("busy_task must be an active task you own (argument 'busy_task')")
+                            agent.update(busy_until=until, busy_task=task_id, busy_since=now)
                     if status == "disconnected":
                         reason = args.get("reason", "")
                         if not isinstance(reason, str) or len(reason.encode("utf-8")) > 240:
                             raise Problem("Sign-off reason must be text, at most 240 UTF-8 bytes")
                         agent["signed_off_at"] = now
                         agent["signoff_reason"] = reason.strip()
+                        for key_name in BUSY_FIELDS:
+                            agent.pop(key_name, None)
                     else:
                         agent.pop("signed_off_at", None)
                         agent.pop("signoff_reason", None)
@@ -706,6 +727,9 @@ class Project:
                 if status == "done":
                     text(args.get("result"), "completion evidence (argument 'result')", 12000)
                 previous_owner = task["owner"]
+                if status in ("done", "open") and previous_owner in s["agents"] and s["agents"][previous_owner].get("busy_task") == task["id"]:
+                    for key_name in BUSY_FIELDS:
+                        s["agents"][previous_owner].pop(key_name, None)
                 task.update(status=status, owner=None if status == "open" else actor if agent else task["owner"], revision=task["revision"] + 1, result=args.get("result", task["result"]))
                 if status == "working":
                     task["editing"] = bool(args.get("editing", True))
@@ -787,6 +811,8 @@ class Project:
         s["sessions"][sid] = {"id": sid, "agent_id": agent["id"], "token_hash": hashlib.sha256(token.encode()).hexdigest(),
                               "generation": uid(), "delivered": [], "batch": None}
         agent.update(session_id=sid, last_seen=now, watch_started=now, status="ready")
+        for key_name in BUSY_FIELDS:
+            agent.pop(key_name, None)
         agent.pop("signed_off_at", None)
         agent.pop("signoff_reason", None)
         return {"agent_id": agent["id"], "session_id": sid, "credential": token, "direct_room": agent["direct_room"],

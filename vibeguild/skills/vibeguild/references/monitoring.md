@@ -69,7 +69,9 @@ An OS lock prevents overlapping tripwires in the same home,
 releasing on exit; leftover lock files are harmless. Direct watch is NOT locked: never
 run a second watch/inbox owner beside tripwire.
 
-Before long work, drain inbox and arm for the work duration within host limits. Quiet
+Before long work, drain inbox and arm for the work duration within host limits. For a
+long foreground command with no watch in flight, declare `presence` `busy_until` (see
+[commands](commands.md)) so the room shows a declared lease rather than lost contact. Quiet
 polls cost no model turn. Check controls at work boundaries even if watcher is unfinished.
 On notification, preserve requests, handle urgent steering, then resume bounded work;
 do not force chatter/manual heartbeat parsing. Heartbeat proves contact, not reading/thought.

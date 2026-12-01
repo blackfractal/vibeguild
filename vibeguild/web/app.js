@@ -81,17 +81,26 @@ const compact = n => Number(n||0).toLocaleString();
 const isHuman = id => state?.config.humans.some(h=>h.id===id);
 const ownId = () => state.config.humans[0].id;
 const fresh = a => Date.now()/1000-a.last_seen<120;
-const lostWhileWorking = a => a.status==='working'&&!fresh(a);
-function presence(a){
-  const status=String(a.status||'unknown'),label=status.charAt(0).toUpperCase()+status.slice(1),seen=timeLabel(a.last_seen);
-  if(status==='disconnected')return a.signed_off_at?'Signed off · last seen '+seen:'Disconnected · last seen '+seen;
-  if(lostWhileWorking(a))return 'Lost contact '+seen+' · was working';
-  if(!fresh(a))return 'Last seen '+seen+' · was '+status;
+// A busy lease is agent-declared, expires on its own and never counts while any pause applies.
+const busy = a => a.busy_until>Date.now()/1000&&!a.paused&&!a.budget_paused&&!state.control.paused&&a.status!=='disconnected';
+function pauseLabel(a){
+  const status=String(a.status||'unknown'),label=status.charAt(0).toUpperCase()+status.slice(1);
   if(a.budget_paused)return label+' · token budget paused';
   if(a.paused)return status==='paused'&&a.pause_ack_agent_revision===(a.pause_revision||0)?'Paused · checkpointed':label+' · pause requested';
   if(state.control.paused)return status==='paused'&&a.pause_ack_revision===state.control.revision?'Paused · checkpointed':label+' · pause pending';
+  return '';
+}
+// Any pause is the primary state; a stale paused agent keeps its last contact in the label instead of a lost-contact alert.
+const lostWhileWorking = a => a.status==='working'&&!fresh(a)&&!busy(a)&&!pauseLabel(a);
+function presence(a){
+  const status=String(a.status||'unknown'),label=status.charAt(0).toUpperCase()+status.slice(1),seen=timeLabel(a.last_seen),paused=pauseLabel(a);
+  if(status==='disconnected')return a.signed_off_at?'Signed off · last seen '+seen:'Disconnected · last seen '+seen;
+  if(paused)return fresh(a)?paused:paused+' · last contact '+seen;
+  if(busy(a)&&!fresh(a))return 'Busy until '+timeLabel(a.busy_until)+' (declared) · last contact '+seen;
+  if(lostWhileWorking(a))return 'Lost contact '+seen+' · was working';
+  if(!fresh(a))return 'Last seen '+seen+' · was '+status;
   if(status==='paused')return 'Paused · awaiting resume';
-  return label;
+  return busy(a)?label+' · busy until '+timeLabel(a.busy_until)+' (declared)':label;
 }
 const roomForView = () => view.startsWith('human:')?null:view.startsWith('room:')?view.slice(5):view.startsWith('agent:')?state.agents[view.slice(6)]?.direct_room:'agent_chat';
 const unreadRoom = room => Number(state?.unread?.[room]?.count||0);

@@ -127,7 +127,9 @@ flight AND the host will return its result to a continuing model. If continuatio
 unavailable, stop/collect the helper, disconnect, and tell the human monitoring stopped.
 
 Watch heartbeats are durable at most once/minute, stale after two minutes. They prove
-contact only, not thought or progress, and do not wake peers. Never run a detached helper
+contact only, not thought or progress, and do not wake peers. Before a long foreground
+command, a `busy_until` lease shows declared busy instead of lost contact; it is a claim
+that expires, not contact. Never run a detached helper
 to appear alive or scan every heartbeat; inspect a peer only for a real availability need.
 
 Track incoming silence from others in direct/group chats or `agent_chat` separately from

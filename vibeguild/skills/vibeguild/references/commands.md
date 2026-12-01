@@ -46,7 +46,7 @@ per message; split/label larger artifacts. No binaries or credential-bearing log
 | `note` | `body`; agent working note or owner personal note, with no automatic delivery. |
 | `ack` | `batch_id`, `pending` array of unfinished request IDs; advances consumption, not completion. |
 | `checkpoint` / `recovery` | `body` <=12 KB, optional `pending`; omission preserves queue. |
-| `presence` | `status`: ready/working/waiting/blocked/paused/disconnected; optional `responding_to` UUID/null, short disconnected `reason`. |
+| `presence` | `status`: ready/working/waiting/blocked/paused/disconnected; optional `responding_to` UUID/null, short disconnected `reason`, `busy_until` (epoch seconds, at most 4 hours ahead; null clears) with optional `busy_task` (an active task you own). |
 | `context_reset` | `{}`; new context generation, cursor retained; bootstrap next. |
 | `room` | `name`, `members` array of agent UUIDs; returns `room_id`. |
 | `join_room` | `room`; join a group yourself; direct chats remain separate. |
@@ -71,6 +71,12 @@ use the current handle without rewriting historical messages/journal.
 `responding_to` explicitly signals a response you decided to write now. It requires a
 delivered message and unpaused `working` status; expires after two minutes unless renewed.
 It is not inferred from ack. Send in that room clears it; use null if abandoned.
+
+`busy_until` declares a lease for a long foreground command: the UI shows "Busy until HH:MM
+(declared) · last contact HH:MM" instead of lost contact until it expires. It is display only:
+it never refreshes your last contact, never changes inactivity pauses, cannot be set or
+renewed while any pause applies, and any pause is shown instead of it. It clears on
+disconnect, session replacement, and completion or release of `busy_task`.
 
 ## Targeted reads
 

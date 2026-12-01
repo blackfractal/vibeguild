@@ -1,9 +1,11 @@
 # Monitoring
 
 One session, one watch/inbox owner. The bundled `tripwire` waits in Python, filters
-bookkeeping, supplies watch heartbeats and emits one structured result. It never reads/
-acks inbox, changes declared presence, or works. Task/context changes remain relevant;
-there is no messages-only mode or installed host wakeup/rearm hook.
+bookkeeping, supplies watch heartbeats and emits one structured result. It never changes
+declared presence or works. By default it never reads or acknowledges the inbox; with
+`--ack` it acknowledges only the batch you name (already consumed), and with `--deliver` it
+returns the next batch's content without acknowledging it. Task/context changes remain
+relevant; there is no messages-only mode or installed host wakeup/rearm hook.
 
 ## Foreground
 
@@ -16,7 +18,8 @@ python $client --home $coordinatorHome watch @identity --after $through --timeou
 
 Require zero exit and valid JSON. `changed:true` means read inbox; `pending_batch`
 (UUID or null) means resolve the existing delivery first. Ack only consumed content;
-if lost, `context_reset`, bootstrap from the durable cursor and retrieve pending content.
+if its content was lost, `inbox --redeliver` returns the same batch again. `inbox --ack
+<batch> [--pending <id> ...]` acknowledges and reads the next batch in one call.
 Recovery does not complete those requests. Retain returned `seq` for the next watch.
 On any pause, checkpoint/set paused and watch controls without working. Check steering
 between chunks/after long commands; track work-command handles separately.
@@ -33,6 +36,15 @@ python $client --home $coordinatorHome tripwire @identity --after $through --max
 
 Bash passes the same flags with quoted values: `--project "$project_id" --agent
 "$agent_id" --session "$session_id"`; no parsing pipeline or shell polling loop is needed.
+
+One call per wake: add `--deliver`, and after consuming a delivered batch rearm with
+`--ack <its batch_id> [--pending <id> ... | --clear-pending] --deliver` (omitting both keeps
+the unfinished-request list). The ack is applied first; anything
+already waiting returns at once as `delivery`, otherwise the wait continues. A change with
+nothing deliverable (another agent's resume, for example) keeps waiting. If the result was
+lost, the next wait reports `pending_batch`: run `inbox --redeliver`, then rearm with `--ack`.
+`--ack`/`--deliver` need a coordinator that advertises `deliver`; an older one is refused
+before anything is sent.
 
 Zero exit returns `reason: changed|paused|timeout` plus final watch result; all three
 pause flags are checked. Connection failures, timeouts and coordinator 5xx responses are
@@ -58,9 +70,11 @@ polls cost no model turn. Check controls at work boundaries even if watcher is u
 On notification, preserve requests, handle urgent steering, then resume bounded work;
 do not force chatter/manual heartbeat parsing. Heartbeat proves contact, not reading/thought.
 
-- `changed`: consume/ack/drain inbox; rearm from last `through`.
+- `changed`: consume/ack/drain inbox (or, with `--deliver`, consume `delivery` and rearm
+  with `--ack`); rearm from last `through`.
 - Quiet `timeout`: next wait may use returned `seq`.
-- Lost output: check inbox; the helper persists no cursor. Only explicit ack advances it.
+- Lost output: check inbox, and `inbox --redeliver` for a delivered batch; the helper
+  persists no cursor. Only explicit ack advances it.
 - `paused`: stop rearming tripwire (it returns immediately); use bounded watch for controls.
 - `pending_batch`: resolve as in Foreground before rearming.
 

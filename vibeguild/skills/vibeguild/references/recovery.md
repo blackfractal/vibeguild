@@ -59,7 +59,7 @@ project; no live file sync or multiple coordinators against it.
 | Situation | Action |
 |---|---|
 | Lost mutation response | It may have committed; retry the SAME request UUID within policy (default three retries), with delay, then stop/report. |
-| Lost inbox response | Next read identifies `pending_batch` without replay. Ack if consumed and retained; otherwise `context_reset`, bootstrap from durable cursor and retrieve pending content. |
+| Lost inbox response | Next read identifies `pending_batch`. Ack if consumed and retained; otherwise `inbox --redeliver` returns the same batch (stored when delivered, with current controls). A retry of `inbox --ack` with the same `--request-id` returns the same batch while it is unacknowledged (current controls; no content while paused), or `outcome: completed` once it was acknowledged. Batches delivered before this feature need `context_reset` and bootstrap. |
 | Compaction | Checkpoint beforehand if possible; reset generation, reread shared context/checkpoint and needed pending content. Ack does not complete obligations. |
 | Terminal stopped | Resume same agent UUID; retain new session UUID, old credentials are fenced. |
 | Coordinator stopped | Stop dependent work, write local recovery; never start a competing writer. Reopen reconciles events/deadlines; observed presence is not liveness. |

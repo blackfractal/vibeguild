@@ -31,6 +31,43 @@ class TripwireTests(unittest.TestCase):
         self.assertEqual(0, request.call_args_list[0].args[2]["timeout"])
         self.assertLessEqual(request.call_args_list[1].args[2]["timeout"], 30)
 
+    def test_deliver_returns_content_and_skips_changes_with_nothing_to_deliver(self):
+        empty = {"control": self.result()["control"], "messages": [], "through": 12, "more": False}
+        batch = {"control": self.result()["control"], "batch_id": "b2", "messages": [{"id": "m"}], "through": 14}
+        request = Mock(side_effect=[self.result(changed=True, seq=12), empty, self.result(changed=True, seq=14), batch])
+        out = self.run_wait(request, deliver=True)
+        self.assertEqual(("changed", "b2"), (out["reason"], out["delivery"]["batch_id"]))
+        self.assertEqual(["/api/watch", "/api/deliver", "/api/watch", "/api/deliver"], [c.args[1] for c in request.call_args_list])
+        self.assertNotIn("ack", request.call_args_list[1].args[2])
+
+    def test_ack_first_returns_waiting_content_or_pause_at_once(self):
+        batch = {"control": self.result()["control"], "batch_id": "b2", "messages": [{"id": "m"}], "through": 14}
+        request = Mock(return_value=batch)
+        out = self.run_wait(request, ack="b1", pending=["r"], deliver=True)
+        self.assertEqual("b2", out["delivery"]["batch_id"])
+        self.assertEqual({"ack": "b1", "pending": ["r"]}, {k: request.call_args.args[2][k] for k in ("ack", "pending")})
+        paused = {"control": {**self.result()["control"], "agent_paused": True}, "messages": [], "acknowledged": "b1"}
+        self.assertEqual("paused", self.run_wait(Mock(return_value=paused), ack="b1")["reason"])
+        with self.assertRaisesRegex(Problem, "--pending goes with --ack"):
+            self.run_wait(Mock(), pending=["r"])
+
+    def test_malformed_delivery_fails_closed(self):
+        flags = self.result()["control"]
+        for bad in ({"control": {}, "batch_id": "b2", "through": 12, "messages": []},
+                    {"control": {**flags, "paused": "no"}, "messages": []},
+                    {"control": flags, "batch_id": "b2", "messages": []},
+                    {"control": flags, "batch_id": "b2", "through": 12, "messages": "m"},
+                    {"control": flags, "pending_batch": 7}):
+            with self.subTest(bad=bad), self.assertRaisesRegex(Problem, "Malformed deliver"):
+                self.run_wait(Mock(return_value=bad), ack="b1")
+
+    def test_deliver_retry_reuses_its_request_id(self):
+        batch = {"control": self.result()["control"], "batch_id": "b2", "messages": [], "through": 12}
+        request = Mock(side_effect=[self.result(changed=True, seq=12), Problem("down", 503, "transport"), batch])
+        self.run_wait(request, deliver=True, backoff=(0, 0, 0))
+        first, second = (c.args[2]["request_id"] for c in request.call_args_list[1:])
+        self.assertEqual(first, second)
+
     def test_each_pause_stops_without_clearing_it(self):
         for flag in ("paused", "agent_paused", "budget_paused"):
             with self.subTest(flag=flag):

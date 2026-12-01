@@ -87,8 +87,9 @@ needed `fetch` ranges, retaining what you read; do not routinely reload transcri
 Personal human notes are not delivered to agents. Read one only when the human
 asks, using its ID through `inspect messages --key` or `fetch`; broad searches omit
 them. See the command reference for details.
-Lost batch content or same-session context loss requires `call context_reset`, then
-bootstrap and explicit retrieval of pending content. A durable cursor is not model memory.
+Lost batch content: `inbox --redeliver` serves the unacknowledged batch again, exactly.
+Same-session context loss requires `call context_reset`, then bootstrap and explicit
+retrieval of pending content. A durable cursor is not model memory.
 
 ## Route communication
 

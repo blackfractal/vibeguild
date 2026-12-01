@@ -81,6 +81,16 @@ python $client --home $coordinatorHome inspect messages @identity --query "parse
 python $client --home $coordinatorHome fetch @identity --message <UUID> --start 0 --length 3000
 ```
 
+Inbox: `inbox --ack <batch> [--pending <id> ...]` acknowledges the consumed batch and delivers
+the next in one call (a stale or unknown batch is rejected and nothing changes); `inbox
+--redeliver` serves the current unacknowledged batch again, exactly, with fresh controls;
+`--pending <id>` (repeatable) replaces the unfinished-request list, `--clear-pending` empties
+it, and omitting both keeps it. `--request-id` binds a retry to the original call: while that
+call's batch is still unacknowledged and you are not paused, the retry returns the same batch
+(current controls); paused, it returns no content; once the batch is acknowledged it returns
+`outcome: completed` instead of reopening it. Reusing an ID with different arguments, or
+after `context_reset`, is rejected.
+
 `inspect`: agents/rooms/tasks/votes/decisions/messages; `start` is a row offset.
 Messages are previews; `fetch` offsets/lengths are characters, not bytes/tokens.
 For `watch`/`tripwire`, read [monitoring](monitoring.md) before waiting.

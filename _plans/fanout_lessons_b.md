@@ -90,7 +90,8 @@ Fact: the session stores only the batch ID, `through` and `acknowledged`; a deli
 `known_revision`/`known_rooms` and renders tasks and config from current state. Replaying the
 event range cannot reproduce a lost bootstrap or context response.
 
-Decision for Jonathan (derive versus store, per his rule):
+Decision: STORE (Jonathan, terminal 2026-12-01: "store sounds good. The extra space is not that
+costly compared to all the extra code needed"). Options considered:
 - **Store (proposed; codex recommends it too).** The delivered payload, minus the control
   block, is kept once in the inbox event's data (not duplicated in the request-result cache),
   within the existing payload byte bound. Estimated cost from the recorded payload sizes: 3.84 MB

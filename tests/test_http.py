@@ -73,7 +73,7 @@ class HTTPTests(unittest.TestCase):
     def test_public_health_and_url_file_do_not_expose_owner_credential(self):
         status, _, body = self.request("/api/health", owner=False)
         self.assertEqual(200, status)
-        self.assertEqual({"ok": True, "service": "vibeguild", "version": "0.1.0"}, json.loads(body))
+        self.assertEqual({"ok": True, "service": "vibeguild", "version": "0.1.0", "capabilities": ["deliver"]}, json.loads(body))
         public = json.loads((self.root / "runtime" / "endpoint-public.json").read_text("utf-8"))
         self.assertEqual({"url": self.url}, public)
         self.assertNotIn("credential", public)
@@ -242,6 +242,52 @@ class HTTPTests(unittest.TestCase):
         missing = cli("inbox", "--agent", agent)
         self.assertNotEqual(0, missing.returncode)
         self.assertIn("--session", missing.stderr)
+
+    def test_cli_deliver_flags_tripwire_delivery_and_capability_boundary(self):
+        def cli(*args):
+            return subprocess.run([sys.executable, "-m", "vibeguild", "--home", str(self.root / "runtime"), *args],
+                                  cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=20)
+        joined = cli("join", "--project", self.p.id, "--handle", "relay")
+        self.assertEqual(0, joined.returncode, joined.stderr)
+        identity = json.loads(joined.stdout)
+        args = ["--project", self.p.id, "--agent", identity["agent_id"], "--session", identity["session_id"]]
+        self.cmd("control", {"paused": False})
+        boot = json.loads(cli("inbox", *args, "--bootstrap").stdout)
+        # New client against a coordinator without the capability: refused before anything is sent.
+        with patch("vibeguild.server.CAPABILITIES", []):
+            refused = cli("inbox", *args, "--ack", boot["batch_id"])
+        self.assertNotEqual(0, refused.returncode)
+        self.assertIn("needs updating", refused.stderr)
+        self.assertFalse(self.p.state["sessions"][identity["session_id"]]["batch"]["acknowledged"])
+        # Old-style client calls keep working against the new coordinator.
+        self.assertIn("pending_batch", json.loads(cli("inbox", *args).stdout))
+        status, _, body = self.request("/api/deliver", {"project": self.p.id, "ack": boot["batch_id"], "colour": "red"},
+                                       {"Authorization": "Bearer " + json.loads((self.root / "runtime" / "sessions" / f"{self.p.id}_{identity['session_id']}.json").read_text("utf-8"))["credential"]})
+        self.assertEqual(400, status)
+        self.assertIn("Unknown deliver field(s): colour", json.loads(body)["error"])
+        # Ack the bootstrap inside the tripwire; a message sent meanwhile comes back as content, not acknowledged.
+        sent = self.cmd("send", {"room": "agent_chat", "body": "Steering"})
+        woke = json.loads(cli("tripwire", *args, "--after", str(boot["through"]), "--max-seconds", "5", "--ack", boot["batch_id"], "--pending", "req-1", "--deliver").stdout)
+        self.assertEqual("changed", woke["reason"])
+        self.assertEqual([sent["event_id"]], [m["id"] for m in woke["delivery"]["messages"]])
+        self.assertEqual(["req-1"], self.p.state["agents"][identity["agent_id"]]["pending"])
+        self.assertFalse(self.p.state["sessions"][identity["session_id"]]["batch"]["acknowledged"])
+        again = json.loads(cli("inbox", *args, "--redeliver").stdout)
+        self.assertEqual(woke["delivery"]["batch_id"], again["batch_id"])
+        quiet = cli("tripwire", *args, "--after", str(woke["seq"]), "--max-seconds", "1.5", "--ack", woke["delivery"]["batch_id"], "--deliver")
+        self.assertEqual(0, quiet.returncode, quiet.stderr)
+        self.assertEqual("timeout", json.loads(quiet.stdout)["reason"])
+        self.assertTrue(self.p.state["sessions"][identity["session_id"]]["batch"]["acknowledged"])
+        agent = lambda: self.p.state["agents"][identity["agent_id"]]
+        self.assertEqual(["req-1"], agent()["pending"])  # omitted --pending kept the list
+        both = cli("inbox", *args, "--ack", "x", "--pending", "a", "--clear-pending")
+        self.assertNotEqual(0, both.returncode)
+        self.assertIn("not both", both.stderr)
+        self.cmd("send", {"room": "agent_chat", "body": "More"})
+        nxt = json.loads(cli("inbox", *args).stdout)
+        cleared = cli("inbox", *args, "--ack", nxt["batch_id"], "--clear-pending")
+        self.assertEqual(0, cleared.returncode, cleared.stderr)
+        self.assertEqual([], agent()["pending"])
 
     def test_installed_tripwire_and_folder_identity_without_owner_auth(self):
         installed = subprocess.run([sys.executable, "-m", "vibeguild", "install-skill", "--dest", str(self.root / "skills")],

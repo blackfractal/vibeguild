@@ -15,6 +15,9 @@ from .templates import catalog, selected, profile_template
 from .recovery import memory_dir_path
 from .folder_picker import choose_folder, PickerError
 
+# Advertised on /api/health so a client can refuse new calls against an older coordinator.
+CAPABILITIES = ["deliver"]
+
 
 class OwnerSessionRequired(Problem):
     def __init__(self):
@@ -119,7 +122,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise Problem("Use the local Vibeguild interface to reconnect", 403)
                 return self.respond(200, {"ok": True}, cookie=True)
             if url.path == "/api/health":
-                return self.respond(200, {"ok": True, "service": "vibeguild", "version": "0.1.0"})
+                return self.respond(200, {"ok": True, "service": "vibeguild", "version": "0.1.0", "capabilities": CAPABILITIES})
             if url.path == "/api/templates":
                 return self.respond(200, selected(query["id"]) if "id" in query else {"templates": catalog()})
             if not url.path.startswith("/api/"):
@@ -223,6 +226,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200, result)
             if path == "/api/template-identity":
                 return self.respond(200, p.template_identity(credential))
+            if path == "/api/deliver":
+                unknown = set(args) - {"project", "bootstrap", "max_bytes", "ack", "pending", "redeliver", "request_id"}
+                if unknown:
+                    raise Problem("Unknown deliver field(s): " + ", ".join(sorted(unknown)) + ". Expected: bootstrap, max_bytes, ack, pending, redeliver, request_id")
+                return self.respond(200, p.deliver(credential, args.get("bootstrap", False), args.get("max_bytes"), args.get("ack"),
+                                                   args.get("pending"), args.get("redeliver", False), args.get("request_id")))
             if path == "/api/inbox":
                 return self.respond(200, p.inbox(credential, args.get("bootstrap", False), args.get("max_bytes")))
             if path == "/api/fetch":

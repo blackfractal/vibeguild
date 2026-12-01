@@ -36,6 +36,7 @@ ACTION_KEYS = {
     "task_update": ("task_id", "revision", "status", "result", "editing"), "workspace": ("agent_id", "path"),
     "decision": ("body", "task_id", "vote_id"), "vote": ("question", "options", "minutes", "room"),
     "ballot": ("vote_id", "option", "reason"), "usage": ("source", "record_id", "input", "output", "verified_source")}
+PAUSED_INSTRUCTION = "Checkpoint, acknowledge paused, then watch controls. Do not work or vote."
 COLLECTIONS = ("agents", "rooms", "tasks", "votes", "sessions", "decisions", "usage", "reads")
 ROOM_GUIDANCE = {
     "agent_chat": "Coordination only: concise status, conclusions, decisions, blockers, and requests. Put technical detail in agent_scratch and cite its message UUID.",
@@ -870,6 +871,13 @@ class Project:
                  (room.get("kind") in ("direct", "group") and a["id"] in room.get("members", [])))]
 
     def inbox(self, credential, bootstrap=False, max_bytes=None):
+        return self.deliver(credential, bootstrap=bootstrap, max_bytes=max_bytes)
+
+    def deliver(self, credential, bootstrap=False, max_bytes=None, ack=None, pending=None, redeliver=False, request_id=None):
+        """Deliver the next batch, optionally acknowledging the previous one in the same journaled event.
+
+        Each delivered batch is stored in its inbox event (controls excluded), so a lost response can be
+        redelivered exactly; controls are always computed fresh and never replayed."""
         with self.lock:
             self.tick()
             actor, sid = self.resolve_actor(credential)
@@ -881,43 +889,95 @@ class Project:
             control = {**self.state["control"], "agent_paused": a["paused"], "budget_paused": a.get("budget_paused", False),
                        "effective_paused": paused, "idle_seconds_left": max(0, policy["agent_inactivity_minutes"]*60 - (now - max(a["last_incoming"], a["watch_started"]))),
                        "status_due": a["status"] == "working" and now-a["last_report"] >= max(0, (policy["working_status_interval_minutes"]-policy["working_status_lead_minutes"])*60)}
+            if pending is not None and (ack is None or not isinstance(pending, list) or len(pending) > 100 or any(not isinstance(v, str) or len(v) > 200 for v in pending)):
+                raise Problem("pending goes with ack and must be at most 100 short request IDs")
+            if redeliver and (ack is not None or bootstrap):
+                raise Problem("redeliver takes no ack or bootstrap")
+            key, result = None, None
+            if request_id is not None:
+                key = f"{actor}:deliver:{text(request_id, 'request ID', 200)}"
+                fingerprint = digest({"bootstrap": bool(bootstrap), "max_bytes": max_bytes, "ack": ack, "pending": pending, "redeliver": bool(redeliver)})
+                if key in self.requests:
+                    record = self.requests[key]
+                    if (record.get("session"), record.get("generation"), record.get("fingerprint")) != (sid, session["generation"], fingerprint):
+                        raise Problem("This request ID was used with different arguments or another session", 409)
+                    if paused:
+                        return {"control": control, "messages": [], "instruction": PAUSED_INSTRUCTION}
+                    batch = session.get("batch")
+                    if record.get("batch_id") and batch and batch["id"] == record["batch_id"] and not batch.get("acknowledged"):
+                        return self._replay(actor, sid, control)
+                    return {"control": control, "outcome": "completed", "previous_outcome": record.get("outcome"), "batch_id": record.get("batch_id"),
+                            "acknowledged": record.get("acknowledged"), "instruction": "This request already completed; nothing is pending from it. Read inbox for anything newer."}
+                result = {"session": sid, "generation": session["generation"], "fingerprint": fingerprint, "acknowledged": None}
+            s = copy.deepcopy(self.state)
+
+            def settle(out, outcome, kind="history_read", data=None):
+                # Commits the event that carries any state change, and binds the request ID to its outcome.
+                if kind != "history_read" or key:
+                    if result is not None:
+                        result.update(outcome=outcome, batch_id=out.get("batch_id"))
+                    self._commit(kind, actor, data if data is not None else {"request": "deliver", "outcome": outcome}, s, key, result)
+                return out
+
+            if redeliver:
+                if paused:
+                    return settle({"control": control, "messages": [], "instruction": PAUSED_INSTRUCTION}, "paused")
+                return self._replay(actor, sid, control, key, result)
+            sess = s["sessions"][sid]
+            aa = s["agents"][actor]
+            acknowledged = None
+            if ack is not None:
+                batch = sess.get("batch")
+                if not batch or batch["id"] != ack:
+                    raise Problem("Unknown/stale batch; it is not this session's current batch, so nothing was acknowledged", 409)
+                if not batch.get("acknowledged"):
+                    aa["cursor"] = batch["through"]
+                    batch["acknowledged"] = True
+                    if pending is not None:
+                        aa["pending"] = pending
+                    acknowledged = ack
+                    aa["last_seen"] = now
+            if result is not None:
+                result["acknowledged"] = acknowledged
+            ack_event = ("ack", {"batch_id": acknowledged}) if acknowledged else ()
             if paused and not bootstrap:
-                return {"control": control, "messages": [], "instruction": "Checkpoint, acknowledge paused, then watch controls. Do not work or vote."}
-            pending_batch = session.get("batch")
+                out = {"control": control, "messages": [], "instruction": PAUSED_INSTRUCTION, **({"acknowledged": acknowledged} if acknowledged else {})}
+                return settle(out, "paused", *ack_event)
+            pending_batch = sess.get("batch")
             if pending_batch and not pending_batch.get("acknowledged") and not bootstrap:
-                return {"control": control, "pending_batch": pending_batch["id"], "instruction": "Previous batch not acknowledged. Ack with pending IDs, or explicitly history-fetch missing content. No automatic replay."}
+                return settle({"control": control, "pending_batch": pending_batch["id"], "instruction": "Previous batch not acknowledged. Ack it, or redeliver it if its content was lost. No automatic replay."}, "pending")
             limit = min(int(max_bytes or policy["inbox_max_bytes"]), 64000)
             if limit < 2048:
                 raise Problem("Inbox limit must be at least 2048 bytes")
-            room_ids = [r["id"] for r in self.state["rooms"].values() if r["kind"] in ("global", "scratch") or actor in r["members"]]
-            out = {"control": control, "generation": session["generation"], "messages": [], "more": False}
-            revision = digest(self.state["config"])
-            room_revision = digest(self.state["rooms"])
-            if bootstrap or session.get("known_revision") != revision:
-                out["project"] = self.state["config"]["project"]
-                out["general_context"] = self.state["config"].get("general_context", "")
+            room_ids = [r["id"] for r in s["rooms"].values() if r["kind"] in ("global", "scratch") or actor in r["members"]]
+            out = {"control": control, "generation": sess["generation"], "messages": [], "more": False}
+            revision = digest(s["config"])
+            room_revision = digest(s["rooms"])
+            if bootstrap or sess.get("known_revision") != revision:
+                out["project"] = s["config"]["project"]
+                out["general_context"] = s["config"].get("general_context", "")
                 out["policy"] = policy
-                out["lead_agent_id"] = self.state["config"].get("lead_agent_id")
-                out["roster"] = copy.deepcopy(self.state["config"].get("agents", []))
-                out["humans"] = [{**h, "handle": h.get("handle", handle_from_name(h["name"]))} for h in self.state["config"]["humans"]]
-            if bootstrap or session.get("known_rooms") != room_revision:
-                out["rooms"] = [{k: r[k] for k in ("id", "name", "kind", "members")} for r in self.state["rooms"].values() if r["id"] in room_ids]
+                out["lead_agent_id"] = s["config"].get("lead_agent_id")
+                out["roster"] = copy.deepcopy(s["config"].get("agents", []))
+                out["humans"] = [{**h, "handle": h.get("handle", handle_from_name(h["name"]))} for h in s["config"]["humans"]]
+            if bootstrap or sess.get("known_rooms") != room_revision:
+                out["rooms"] = [{k: r[k] for k in ("id", "name", "kind", "members")} for r in s["rooms"].values() if r["id"] in room_ids]
                 out["room_count"] = len(room_ids)
             if bootstrap:
-                out["identity"] = {k: a[k] for k in ("id", "handle", "role", "workspace", "checkpoint", "pending", "direct_room")}
-                out["identity"].update(binding_fields(a))
-                owned = [t for t in self.state["tasks"].values() if t["owner"] == actor]
+                out["identity"] = {k: copy.deepcopy(aa[k]) for k in ("id", "handle", "role", "workspace", "checkpoint", "pending", "direct_room")}
+                out["identity"].update(binding_fields(aa))
+                owned = [t for t in s["tasks"].values() if t["owner"] == actor]
                 out["tasks"] = [t for t in owned if t["status"] != "done"]
                 out["completed_task_count"] = len(owned) - len(out["tasks"])
                 if out["completed_task_count"]:
                     out["completed_tasks_hint"] = "Completed tasks are omitted; retrieve them with inspect tasks."
-                out["open_votes"] = [v for v in self.state["votes"].values() if v["status"] == "open" and actor in v["electorate"] and actor not in v["ballots"]]
+                out["open_votes"] = [v for v in s["votes"].values() if v["status"] == "open" and actor in v["electorate"] and actor not in v["ballots"]]
                 out["room_guidance"] = copy.deepcopy(ROOM_GUIDANCE)
             # Never silently omit required shared context. Request an explicit larger
             # bootstrap if it will not fit; messages remain independently paginated.
             if len(encoded(out)) + 700 > limit:
                 raise Problem("Bootstrap/context exceeds this inbox cap. Retry with --max-bytes 64000; shorten completed-task checkpoints/context if still too large.", 413)
-            through = a.get("cursor", 0)
+            through = aa.get("cursor", 0)
             for e in self.events[through:]:
                 relevant = (e["kind"] == "message" and e["actor"] != actor and (e["data"].get("room") in room_ids or actor in e["data"].get("mentions", []))) or e["kind"] in ("vote", "ballot", "votes_closed", "decision", "task", "task_update", "lead", "room", "register", "agent_update", "human_update")
                 if relevant:
@@ -930,7 +990,7 @@ class Project:
                         item["data"]["representation"] = "preview" if len(body) > maximum else "full"
                         item["data"]["total_chars"] = len(body)
                     if e["kind"] in ("vote", "ballot"):
-                        v = self.state["votes"][e["data"]["vote_id"]]
+                        v = s["votes"][e["data"]["vote_id"]]
                         item["data"]["vote"] = {k: v[k] for k in ("id", "question", "options", "closes_at", "status")}
                     if len(encoded(out)) + len(encoded(item)) + 700 > limit:
                         if not out["messages"] and "project" not in out:
@@ -940,24 +1000,45 @@ class Project:
                     out["messages"].append(item)
                 through = e["seq"]
             if not bootstrap and "project" not in out and "rooms" not in out and not out["messages"] and not out["more"]:
-                return {"control": control, "messages": [], "through": through, "more": False}
+                out = {"control": control, "messages": [], "through": through, "more": False, **({"acknowledged": acknowledged} if acknowledged else {})}
+                return settle(out, "empty", *ack_event)
             batch_id = uid()
             out.update(batch_id=batch_id, through=through)
+            if acknowledged:
+                out["acknowledged"] = acknowledged
             size = len(encoded(out))
             out["payload"] = {"bytes": size, "estimated_tokens": math.ceil(size/4), "method": "UTF-8 bytes / 4; not provider usage"}
-            s = copy.deepcopy(self.state)
-            sess = s["sessions"][sid]
             sess["known_revision"] = revision
             sess["known_rooms"] = room_revision
-            sess["batch"] = {"id": batch_id, "through": through, "acknowledged": False}
-            aa = s["agents"][actor]
+            # The batch records the seq of the event that stores its content, for exact redelivery.
+            sess["batch"] = {"id": batch_id, "through": through, "acknowledged": False, "seq": len(self.events) + 1}
             aa["last_seen"] = now
             aa["token_estimate"] += out["payload"]["estimated_tokens"]
             aa["budget_paused"] = policy["token_budget"] is not None and aa["token_estimate"] >= policy["token_budget"]
             out["control"]["budget_paused"] = aa["budget_paused"]
             out["control"]["effective_paused"] = bool(paused or aa["budget_paused"])
-            self._commit("inbox", actor, {"bytes": size}, s)
-            return out
+            stored = {k: v for k, v in out.items() if k != "control"}
+            return settle(out, "delivered", "inbox", {"bytes": size, "batch_id": batch_id, "delivery": stored, **({"ack": acknowledged} if acknowledged else {})})
+
+    def _replay(self, actor, sid, control, key=None, result=None):
+        """Serve the session's unacknowledged batch again from its stored delivery, with fresh controls."""
+        batch = self.state["sessions"][sid].get("batch")
+        if not batch or batch.get("acknowledged"):
+            raise Problem("No unacknowledged batch to redeliver; read inbox for anything new", 409)
+        stored = self.events[batch["seq"] - 1]["data"].get("delivery") if batch.get("seq") else None
+        if stored is None or stored.get("batch_id") != batch["id"]:
+            raise Problem("This batch predates stored deliveries; use context_reset, then inbox --bootstrap", 409)
+        out = {**copy.deepcopy(stored), "control": control, "redelivered": True}
+        s = copy.deepcopy(self.state)
+        aa = s["agents"][actor]
+        aa["token_estimate"] += stored["payload"]["estimated_tokens"]
+        budget = s["config"]["policy"]["token_budget"]
+        aa["budget_paused"] = budget is not None and aa["token_estimate"] >= budget
+        out["control"] = {**control, "budget_paused": aa["budget_paused"], "effective_paused": bool(control["effective_paused"] or aa["budget_paused"])}
+        if result is not None:
+            result.update(outcome="redelivered", batch_id=batch["id"])
+        self._commit("history_read", actor, {"redeliver": batch["id"]}, s, key, result)
+        return out
 
     def fetch(self, credential, message_id, start=0, length=3000):
         with self.lock:

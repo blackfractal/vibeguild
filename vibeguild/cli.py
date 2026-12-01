@@ -78,6 +78,24 @@ def request(endpoint, route, body, credential=None, timeout=55, deadline=None):
     return result
 
 
+def pending_arg(args):
+    """--pending values replace the list, --clear-pending empties it, and neither keeps it (None)."""
+    if args.clear_pending and args.pending:
+        raise Problem("Choose --pending or --clear-pending, not both")
+    return [] if args.clear_pending else args.pending
+
+
+def require_capability(endpoint, name):
+    """Fail before any mutating call when the running coordinator predates a feature (old routes ignore unknown fields)."""
+    try:
+        with urllib.request.urlopen(endpoint["url"] + "/api/health", timeout=5) as response:
+            health = json.load(response)
+    except (OSError, ValueError) as exc:
+        raise Problem("Coordinator unavailable: " + str(exc), 503, "transport")
+    if name not in (health.get("capabilities") or []):
+        raise Problem(f"The running coordinator does not support '{name}'; it needs updating (restart it from the updated checkout).", 409)
+
+
 def public_templates(template_id=None):
     endpoint = json.loads((home() / "endpoint-public.json").read_text("utf-8"))
     suffix = "?" + urlencode({"id": template_id}) if template_id is not None else ""
@@ -162,12 +180,21 @@ def parser():
         if name == "inbox":
             cmd.add_argument("--bootstrap", action="store_true")
             cmd.add_argument("--max-bytes", type=int)
+            cmd.add_argument("--ack", help="Acknowledge this consumed batch, then deliver the next, in one call")
+            cmd.add_argument("--pending", action="append", help="Unfinished request ID (repeat); requires --ack; omitted keeps the list")
+            cmd.add_argument("--clear-pending", action="store_true", help="Clear the unfinished-request list with --ack")
+            cmd.add_argument("--redeliver", action="store_true", help="Serve the current unacknowledged batch again")
+            cmd.add_argument("--request-id", help="Reuse this ID when retrying the same inbox call")
         if name == "watch":
             cmd.add_argument("--after", type=int, required=True)
             cmd.add_argument("--timeout", type=float, default=30)
         if name == "tripwire":
             cmd.add_argument("--after", type=int, required=True, help="Last drained inbox through sequence")
-            cmd.add_argument("--max-seconds", type=float, default=300, help="Bound this wait (default 300); never automatically acknowledges")
+            cmd.add_argument("--max-seconds", type=float, default=300, help="Bound this wait (default 300)")
+            cmd.add_argument("--deliver", action="store_true", help="On a change, return the next batch's content (not acknowledged)")
+            cmd.add_argument("--ack", help="First acknowledge this consumed batch (anything already waiting returns at once)")
+            cmd.add_argument("--pending", action="append", help="Unfinished request ID (repeat); requires --ack; omitted keeps the list")
+            cmd.add_argument("--clear-pending", action="store_true", help="Clear the unfinished-request list with --ack")
         if name == "fetch":
             cmd.add_argument("--message", required=True)
             cmd.add_argument("--start", type=int, default=0)
@@ -311,7 +338,12 @@ def main(argv=None):
                 elif args.command == "inbox":
                     if not credential:
                         raise Problem("inbox requires --agent")
-                    result = request(endpoint, "/api/inbox", {**base, "bootstrap": args.bootstrap, "max_bytes": args.max_bytes}, credential)
+                    if args.ack or args.pending or args.clear_pending or args.redeliver or args.request_id:
+                        require_capability(endpoint, "deliver")
+                        result = request(endpoint, "/api/deliver", {**base, "bootstrap": args.bootstrap, "max_bytes": args.max_bytes, "ack": args.ack,
+                                         "pending": pending_arg(args), "redeliver": args.redeliver, "request_id": args.request_id or uid()}, credential)
+                    else:
+                        result = request(endpoint, "/api/inbox", {**base, "bootstrap": args.bootstrap, "max_bytes": args.max_bytes}, credential)
                 elif args.command == "watch":
                     if not credential:
                         raise Problem("watch requires --agent")
@@ -319,7 +351,10 @@ def main(argv=None):
                 elif args.command == "tripwire":
                     if not credential:
                         raise Problem("tripwire requires --agent and --session")
-                    result = tripwire(request, endpoint, pid, agent_id, args.session, credential, home(), args.after, args.max_seconds)
+                    if args.deliver or args.ack or args.pending or args.clear_pending:
+                        require_capability(endpoint, "deliver")
+                    result = tripwire(request, endpoint, pid, agent_id, args.session, credential, home(), args.after, args.max_seconds,
+                                      deliver=args.deliver, ack=args.ack, pending=pending_arg(args))
                 elif args.command == "fetch":
                     if not credential:
                         raise Problem("fetch requires --agent and --session")

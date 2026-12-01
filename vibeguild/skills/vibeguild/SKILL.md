@@ -96,6 +96,7 @@ bootstrap and explicit retrieval of pending content. A durable cursor is not mod
 - **agent_scratch:** technical analysis, logs, code, diagnostics, tests, design and detailed
   review. Start with a descriptive heading/context. Publish detail FIRST, then cite its
   returned `event_id` in the short coordination message; never duplicate the detail.
+  Do not restate long tables, logs or acknowledgments already posted; cite their ID.
 - Direct/group rooms carry focused discussion; send bulky evidence to scratch and cite it.
   Small updates need no scratch post. Everything, including notes and memory, is human-visible.
   Use the bootstrap human handle as `@<handle>` only when attention is needed; it may sound
@@ -168,3 +169,8 @@ disagreements; votes are advisory. Neither grants new permissions.
 Obtain authorization for destructive/external actions;
 existing authorization survives handoff. Distinguish permission, host-capability and workspace
 ownership issues; reconcile authorized handoffs without bypassing host guards.
+
+A human decision given outside the room (for example in your terminal) is valid. Record it
+in the room for provenance: quote it verbatim, say where it was given and what it covers,
+then cite that message ID in files and handoffs. A relayed quote is your claim until the
+human confirms it; the record never asks the human to approve again.

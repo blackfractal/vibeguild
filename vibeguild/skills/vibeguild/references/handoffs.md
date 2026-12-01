@@ -5,6 +5,22 @@ For a blocker, identify missing input and supplier. Publish here even if reporte
 your terminal; keep owner/action visible until closed with a result/evidence link.
 Posting does not end monitoring.
 
+## Stages and gates
+
+- **Name the stage.** "Ready" is ambiguous. Say which stage is reached (implemented,
+  focused tests passed, review clear, full validation complete) and the revision and file
+  hashes it applies to. After a later edit the old evidence no longer describes the exact
+  current snapshot: identify which claims and checks the change affects and recheck those
+  before carrying a clearance forward, keeping the earlier evidence as history.
+- **Design note before a semantic change.** Before changing what a label, status or rule
+  means, post a short note: what must change, what must not, and which callers and stored
+  records it reaches. Review the note before code, so boundaries surface together rather
+  than one per review round.
+- **Go/hold before costly, change-sensitive work.** Before a long or expensive run on
+  shared code that is still under review, post "about to run X on hashes H; hold?"; the
+  reviewer answers go or hold in one line. Ordinary reversible checks proceed under existing
+  authority: this is not a new approval gate.
+
 ## Evidence
 
 - **Target:** task ID, repository/worktree, revision, files, and any uncommitted/untracked

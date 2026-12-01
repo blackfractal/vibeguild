@@ -40,7 +40,12 @@ response shape exit nonzero, never quiet. Default lifetime is 300 seconds in <=3
 polls; choose a host-compatible bound. Network failure can add HTTP timeout.
 
 Retain exactly one task handle and collect it before rearming. If another tool finishes
-first, check the existing watcher; do not launch a second one.
+first, check the existing watcher; do not launch a second one. The lock is keyed by
+project, agent and session, so "A tripwire already owns this session" normally means another
+tripwire is using this session, usually your own (rearmed before it returned, or a stray
+background wait). Collect or check your recorded handle first; if no owner exists, investigate
+the lock file or an I/O failure, which reports the same error. It does not identify a peer
+agent: never kill unknown processes on this message alone.
 An OS lock prevents overlapping tripwires in the same home,
 releasing on exit; leftover lock files are harmless. Direct watch is NOT locked: never
 run a second watch/inbox owner beside tripwire.

@@ -7,7 +7,11 @@ import uuid
 from .core import FileLock, Problem
 
 
-def tripwire(request, endpoint, project, agent, session, credential, location, after, max_seconds=300):
+RETRYABLE = ("transport", "server")
+POLL_MARGIN = 1
+
+
+def tripwire(request, endpoint, project, agent, session, credential, location, after, max_seconds=300, backoff=(2, 5, 10)):
     if after < 0 or not math.isfinite(max_seconds) or max_seconds <= 0:
         raise Problem("tripwire requires --after >= 0 and a finite --max-seconds > 0")
     # Canonical UUIDs also keep the local lock path independent of caller spelling.
@@ -16,10 +20,20 @@ def tripwire(request, endpoint, project, agent, session, credential, location, a
     try:
         deadline = time.monotonic() + max_seconds
         first = True
+        failures = 0
         while True:
             remaining = deadline - time.monotonic()
-            result = request(endpoint, "/api/watch", {"project": project, "after": after,
-                             "timeout": 0 if first else min(30, max(0, remaining))}, credential)
+            # The server-side wait ends POLL_MARGIN before the deadline; request() enforces the deadline absolutely.
+            poll = 0 if first else min(30, max(0, remaining - POLL_MARGIN))
+            try:
+                result = request(endpoint, "/api/watch", {"project": project, "after": after, "timeout": poll}, credential, timeout=poll + 10, deadline=deadline)
+            except Problem as exc:
+                failures += 1
+                if getattr(exc, "kind", None) not in RETRYABLE or failures > len(backoff) or time.monotonic() + backoff[failures-1] >= deadline:
+                    raise
+                time.sleep(backoff[failures-1])
+                continue
+            failures = 0
             first = False
             control = result.get("control") if isinstance(result, dict) else None
             if (not isinstance(result, dict) or type(result.get("changed")) is not bool or
@@ -35,7 +49,7 @@ def tripwire(request, endpoint, project, agent, session, credential, location, a
                 return {**result, "reason": "paused"}
             if result["changed"]:
                 return {**result, "reason": "changed"}
-            if time.monotonic() >= deadline:
+            if deadline - time.monotonic() < POLL_MARGIN:
                 return {**result, "reason": "timeout"}
             after = result["seq"]
     finally:

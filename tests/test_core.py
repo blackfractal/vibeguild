@@ -39,6 +39,53 @@ class StoreTests(unittest.TestCase):
                 return out, all_messages
             bootstrap = False
 
+    def test_bootstrap_omits_completed_tasks_but_inspect_keeps_them(self):
+        done = self.call("task", {"title": "Finished work"})["task_id"]
+        self.call("task_update", {"task_id": done, "revision": 1, "status": "working", "editing": False})
+        self.call("task_update", {"task_id": done, "revision": 2, "status": "done", "result": "Evidence"})
+        active = self.call("task", {"title": "Active work"})["task_id"]
+        self.call("task_update", {"task_id": active, "revision": 1, "status": "working", "editing": False})
+        self.call("checkpoint", {"body": "Mid task", "pending": ["request-1"]})
+        boot = self.p.inbox(self.a["credential"], bootstrap=True)
+        self.assertEqual([active], [t["id"] for t in boot["tasks"]])
+        self.assertEqual(1, boot["completed_task_count"])
+        self.assertIn("inspect tasks", boot["completed_tasks_hint"])
+        self.assertEqual(["request-1"], boot["identity"]["pending"])
+        listed = self.p.inspect(self.a["credential"], "tasks", key=done)
+        self.assertEqual("done", listed["items"][0]["status"])
+
+    def test_unknown_arguments_are_rejected_with_expected_keys(self):
+        with self.assertRaisesRegex(Problem, r"Unknown argument\(s\) for checkpoint: checkpoint\. Expected keys: body, pending"):
+            self.call("checkpoint", {"checkpoint": "wrong key"})
+        with self.assertRaisesRegex(Problem, r"argument 'body'"):
+            self.call("checkpoint", {"body": ""})
+        with self.assertRaisesRegex(Problem, "Unknown argument.*task_id"):
+            self.call("presence", {"status": "working", "task_id": "x"})
+        with self.assertRaisesRegex(Problem, "Unknown argument.*colour"):
+            self.p.command("task_update", {"task_id": "x", "colour": "red"}, human=True)
+        self.call("presence", {"status": "waiting", "pending": []})
+        self.call("checkpoint", {"body": "Documented form"})
+
+    def test_reply_to_accepts_any_visible_message_and_rejects_the_rest(self):
+        c = self.p.command("register", {"handle": "outsider"}, human=True)
+        group = self.p.command("room", {"name": "pair", "members": [self.a["agent_id"], self.b["agent_id"]]}, human=True)["room_id"]
+        scratch = self.call("send", {"room": "agent_scratch", "body": "Detail"}, self.b)["event_id"]
+        own = self.call("send", {"room": "agent_scratch", "body": "My detail"})["event_id"]
+        in_group = self.call("send", {"room": group, "body": "Pair only"}, self.b)["event_id"]
+        self.call("send", {"room": "agent_chat", "body": "Summary", "reply_to": scratch})
+        self.call("send", {"room": "agent_chat", "body": "Summary", "reply_to": own})
+        self.call("send", {"room": "agent_chat", "body": "From group", "reply_to": in_group})
+        with self.assertRaisesRegex(Problem, "visible to the sender"):
+            self.call("send", {"room": "agent_chat", "body": "Not mine", "reply_to": in_group}, c)
+        mention = self.call("send", {"room": group, "body": "@outsider look"}, self.b)["event_id"]
+        self.call("send", {"room": "agent_chat", "body": "Seen via mention", "reply_to": mention}, c)
+        note = self.call("note", {"body": "Working note"}, self.b)["event_id"]
+        with self.assertRaisesRegex(Problem, "visible to the sender"):
+            self.call("send", {"room": "agent_chat", "body": "Notes are not messages", "reply_to": note})
+        with self.assertRaisesRegex(Problem, "visible to the sender"):
+            self.call("send", {"room": "agent_chat", "body": "Missing", "reply_to": "no-such-id"})
+        self.p.command("send", {"room": "agent_chat", "body": "Owner reply", "reply_to": in_group}, human=True)
+
     def test_incremental_reads_no_ack_feedback_or_replay(self):
         first, _ = self.drain(bootstrap=True)
         self.assertIn("Shared constraints", first["general_context"])
@@ -220,7 +267,9 @@ class StoreTests(unittest.TestCase):
         before = copy.deepcopy(self.p.state["agents"])
         seq = len(self.p.events)
         self.now += 5
-        note = self.p.command("note", {"body": "Personal needle @builder @reviewer @Jonathan", "room": "not-a-room", "human_id": "spoof"}, human=True)
+        with self.assertRaisesRegex(Problem, "Unknown argument.*human_id"):
+            self.p.command("note", {"body": "Personal needle", "human_id": "spoof"}, human=True)
+        note = self.p.command("note", {"body": "Personal needle @builder @reviewer @Jonathan", "room": "not-a-room"}, human=True)
         message = self.p.messages[-1]
         self.assertEqual(self.p.human_id(), message["human_id"])
         self.assertNotIn("room", message)
@@ -254,7 +303,9 @@ class StoreTests(unittest.TestCase):
 
     def test_human_note_persistence_retry_pagination_and_agent_notes(self):
         owner = self.p.human_id()
-        agent_note = self.call("note", {"body": "Agent working note", "human_id": owner})
+        with self.assertRaisesRegex(Problem, "Unknown argument.*human_id"):
+            self.call("note", {"body": "Agent working note", "human_id": owner})
+        agent_note = self.call("note", {"body": "Agent working note"})
         self.assertNotIn("human_id", self.p.messages[-1])
         self.assertEqual(self.a["agent_id"], self.p.messages[-1]["agent_id"])
         first = self.p.command("note", {"body": "First personal note"}, human=True, request_id="note-retry")

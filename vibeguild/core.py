@@ -25,6 +25,17 @@ DEFAULT_POLICY = {"agent_inactivity_minutes": 60, "working_status_interval_minut
                   "max_transport_retries": 3, "token_budget": None, "inbox_max_bytes": 16000,
                   "coordination_mode": "worktrees"}
 DEFAULT_NOTIFICATIONS = {"human_mention_sound": False}
+ACTION_KEYS = {
+    "register": ("handle", "role", "provider", "template", "dormant"), "resume": ("agent_id", "takeover"),
+    "human_update": ("human_id", "name"), "agent_update": ("agent_id", "handle"), "room": ("name", "members"),
+    "send": ("body", "room", "reply_to"), "note": ("body", "room", "reply_to"), "human_read": ("room",), "join_room": ("room",),
+    "control": ("agent_id", "paused", "reason"), "lead": ("agent_id",),
+    "settings": ("name", "goal", "workspace", "general_context", "policy", "notifications"),
+    "checkpoint": ("body", "pending"), "presence": ("status", "reason", "responding_to", "pending"),
+    "context_reset": ("pending",), "ack": ("batch_id", "pending"), "task": ("title", "description"),
+    "task_update": ("task_id", "revision", "status", "result", "editing"), "workspace": ("agent_id", "path"),
+    "decision": ("body", "task_id", "vote_id"), "vote": ("question", "options", "minutes", "room"),
+    "ballot": ("vote_id", "option", "reason"), "usage": ("source", "record_id", "input", "output", "verified_source")}
 COLLECTIONS = ("agents", "rooms", "tasks", "votes", "sessions", "decisions", "usage", "reads")
 ROOM_GUIDANCE = {
     "agent_chat": "Coordination only: concise status, conclusions, decisions, blockers, and requests. Put technical detail in agent_scratch and cite its message UUID.",
@@ -33,9 +44,11 @@ ROOM_GUIDANCE = {
 
 
 class Problem(Exception):
-    def __init__(self, message, status=400):
+    def __init__(self, message, status=400, kind=None):
         super().__init__(message)
         self.status = status
+        # Client-side failure class: transport, server, client or malformed; None for local problems.
+        self.kind = kind
 
 
 def uid():
@@ -385,6 +398,8 @@ class Project:
                 action = "checkpoint"
             if not isinstance(args, dict):
                 raise Problem("Command arguments must be a JSON object")
+            if action in ACTION_KEYS and set(args) - set(ACTION_KEYS[action]):
+                raise Problem(f"Unknown argument(s) for {action}: {', '.join(sorted(set(args) - set(ACTION_KEYS[action])))}. Expected keys: {', '.join(ACTION_KEYS[action])}")
             if request_id is not None:
                 text(request_id, "request ID", 200)
             self.tick()
@@ -409,7 +424,7 @@ class Project:
                 raise Problem("This operation requires the human owner", 403)
             result, data, kind = {}, {}, action
             if action == "register":
-                handle = text(args.get("handle"), "short name", 24).lower()
+                handle = text(args.get("handle"), "short name (argument 'handle')", 24).lower()
                 if not re.fullmatch(r"[a-z][a-z0-9_-]{0,23}", handle):
                     raise Problem("Short names use lowercase letters, digits, underscores or hyphens")
                 if any(a["handle"] == handle for a in s["agents"].values()):
@@ -419,8 +434,8 @@ class Project:
                 except (ValueError, OSError) as exc:
                     raise Problem(str(exc)) from exc
                 aid = uid()
-                a = {"id": aid, "handle": handle, "role": text(args.get("role", "contributor"), "role", 100),
-                     "provider": text(args.get("provider", "other"), "provider", 80), "owner_id": self.human_id(),
+                a = {"id": aid, "handle": handle, "role": text(args.get("role", "contributor"), "role (argument 'role')", 100),
+                     "provider": text(args.get("provider", "other"), "provider (argument 'provider')", 80), "owner_id": self.human_id(),
                      "color": PALETTE[len(s["agents"]) % len(PALETTE)], "created_at": now, "paused": False,
                      "budget_paused": False, "status": "ready", "last_seen": now, "last_report": now,
                      "last_incoming": now, "watch_started": now, "checkpoint": "", "workspace": s["config"]["project"]["workspace"],
@@ -440,7 +455,7 @@ class Project:
                 owner = s["config"]["humans"][0]
                 if args.get("human_id") != owner["id"]:
                     raise Problem("Unknown human owner", 404)
-                name = text(args.get("name"), "human name", 80)
+                name = text(args.get("name"), "human name (argument 'name')", 80)
                 old_name = owner["name"]
                 if name == old_name:
                     return {"ok": True, "human_id": owner["id"], "name": name,
@@ -455,7 +470,7 @@ class Project:
                 a = s["agents"].get(args.get("agent_id"))
                 if not a:
                     raise Problem("Unknown agent", 404)
-                handle = text(args.get("handle"), "short name", 24).lower()
+                handle = text(args.get("handle"), "short name (argument 'handle')", 24).lower()
                 if not re.fullmatch(r"[a-z][a-z0-9_-]{0,23}", handle):
                     raise Problem("Short names use lowercase letters, digits, underscores or hyphens")
                 if any(other["id"] != a["id"] and other["handle"] == handle for other in s["agents"].values()):
@@ -485,18 +500,18 @@ class Project:
                 if any(m not in s["agents"] for m in members):
                     raise Problem("Unknown room member")
                 rid = uid()
-                s["rooms"][rid] = {"id": rid, "name": text(args.get("name"), "chat name", 80), "kind": "group", "members": members, "created_at": now}
+                s["rooms"][rid] = {"id": rid, "name": text(args.get("name"), "chat name (argument 'name')", 80), "kind": "group", "members": members, "created_at": now}
                 result = {"room_id": rid}
                 data = s["rooms"][rid]
             elif action == "note" and human:
                 # Personal notes never belong to a chat or resolve mentions.
                 # The authenticated owner, not command input, supplies authorship.
-                data = {"body": text(args.get("body"), "note", 250000), "human_id": actor,
+                data = {"body": text(args.get("body"), "note (argument 'body')", 250000), "human_id": actor,
                         "recipients": [], "mentions": [], "human_mentions": [],
                         "sender_name": s["config"]["humans"][0]["name"], "human": True}
                 kind = "note"
             elif action in ("send", "note"):
-                body = text(args.get("body"), "message", 250000)
+                body = text(args.get("body"), "message (argument 'body')", 250000)
                 rid = args.get("room", "agent_chat")
                 if rid not in s["rooms"]:
                     raise Problem("Unknown chat", 404)
@@ -504,8 +519,8 @@ class Project:
                     raise Problem(f"agent_chat is limited to 2000 characters for agent summaries; received {len(body)}. Publish technical detail in agent_scratch, then send a concise agent_chat summary citing the scratch message UUID.")
                 if agent and s["rooms"][rid]["kind"] not in ("global", "scratch") and actor not in s["rooms"][rid]["members"]:
                     raise Problem("Join the room before posting", 403)
-                if args.get("reply_to") is not None and not any(m["id"] == args["reply_to"] and m.get("room") == rid and m["kind"] == "message" for m in self.messages):
-                    raise Problem("Reply must reference an existing message in this chat")
+                if args.get("reply_to") is not None and not any(m["id"] == args["reply_to"] and m["kind"] == "message" and (human or m["actor"] == actor or actor in self._message_recipients(m)) for m in self.messages):
+                    raise Problem("reply_to must reference a message visible to the sender")
                 mentions = [a["id"] for a in s["agents"].values() if re.search(r"(?<!\w)@" + re.escape(a["handle"]) + r"(?![\w-])", body)]
                 human_mentions = [h["id"] for h in s["config"]["humans"] if re.search(
                     r"(?<!\w)@" + re.escape(h.get("handle", handle_from_name(h["name"]))) + r"(?![\w-])", body, re.IGNORECASE)]
@@ -602,7 +617,7 @@ class Project:
                 if "pending" in args and (not isinstance(args["pending"], list) or len(args["pending"]) > 100 or any(not isinstance(v, str) or len(v) > 200 for v in args["pending"])):
                     raise Problem("pending must be at most 100 short request IDs")
                 if action == "checkpoint":
-                    agent["checkpoint"] = text(args.get("body"), "checkpoint", 12000)
+                    agent["checkpoint"] = text(args.get("body"), "checkpoint (argument 'body')", 12000)
                     agent["pending"] = args.get("pending", agent["pending"])
                     agent["checkpoint_at"] = now
                     agent["checkpoint_revision"] = agent.get("checkpoint_revision", 0) + 1
@@ -662,7 +677,7 @@ class Project:
                     result["recovery_file"] = str(recovery_path(self, actor))
             elif action == "task":
                 tid = uid()
-                title = text(args.get("title"), "task title", 180)
+                title = text(args.get("title"), "task title (argument 'title')", 180)
                 description = args.get("description", "")
                 if not isinstance(description, str) or len(description.encode("utf-8")) > 12000:
                     raise Problem("Task description must be text, at most 12000 UTF-8 bytes")
@@ -688,7 +703,7 @@ class Project:
                     if s["config"]["policy"]["coordination_mode"] == "shared" and any(t["owner"] != actor and t["status"] == "working" and t.get("editing", True) for t in s["tasks"].values()):
                         raise Problem("Shared workspace is held by another editing task", 409)
                 if status == "done":
-                    text(args.get("result"), "completion evidence", 12000)
+                    text(args.get("result"), "completion evidence (argument 'result')", 12000)
                 task.update(status=status, owner=None if status == "open" else actor if agent else task["owner"], revision=task["revision"] + 1, result=args.get("result", task["result"]))
                 if status == "working":
                     task["editing"] = bool(args.get("editing", True))
@@ -698,7 +713,7 @@ class Project:
                 target = s["agents"].get(args.get("agent_id", actor))
                 if not target or (not human and target["id"] != actor):
                     raise Problem("Choose your own agent workspace", 403)
-                path = Path(text(args.get("path"), "workspace path", 4096)).resolve()
+                path = Path(text(args.get("path"), "workspace path (argument 'path')", 4096)).resolve()
                 if not path.is_dir() or path == self.path:
                     raise Problem("Workspace must be an existing external folder")
                 if s["config"]["policy"]["coordination_mode"] == "worktrees" and any(a["id"] != target["id"] and a.get("workspace_assigned") and a["workspace"] == str(path) for a in s["agents"].values()):
@@ -709,7 +724,7 @@ class Project:
                 if not human and s["config"].get("lead_agent_id") != actor:
                     raise Problem("Only the designated lead or human can issue a decision", 403)
                 did = uid()
-                decision = {"id": did, "body": text(args.get("body"), "decision", 12000), "actor": actor, "at": now,
+                decision = {"id": did, "body": text(args.get("body"), "decision (argument 'body')", 12000), "actor": actor, "at": now,
                             "governance_revision": s["config"].get("governance_revision", 0), "task_id": args.get("task_id"), "vote_id": args.get("vote_id")}
                 s["decisions"][did] = decision
                 data, result = decision, {"decision_id": did}
@@ -720,13 +735,13 @@ class Project:
                 options = [text(o, "option", 180) for o in options]
                 if len(set(options)) != len(options):
                     raise Problem("Vote options must be distinct")
-                duration = number(args.get("minutes"), "vote minutes", 1/60, 10080)
+                duration = number(args.get("minutes"), "vote minutes (argument 'minutes')", 1/60, 10080)
                 vid = uid()
                 electorate = list(s["agents"]) + [self.human_id()]
                 room = args.get("room", "agent_chat")
                 if room not in s["rooms"]:
                     raise Problem("Unknown vote room")
-                vote = {"id": vid, "question": text(args.get("question"), "question", 2000), "options": options,
+                vote = {"id": vid, "question": text(args.get("question"), "question (argument 'question')", 2000), "options": options,
                         "electorate": electorate, "ballots": {}, "opens_at": now, "closes_at": now + duration * 60,
                         "status": "open", "creator": actor, "room": room, "advisory": True}
                 s["votes"][vid] = vote
@@ -747,13 +762,13 @@ class Project:
             elif action == "usage":
                 if not agent:
                     raise Problem("Usage belongs to an agent session")
-                source = text(args.get("source"), "usage source", 200)
-                rid = text(args.get("record_id"), "provider record ID", 200)
+                source = text(args.get("source"), "usage source (argument 'source')", 200)
+                rid = text(args.get("record_id"), "provider record ID (argument 'record_id')", 200)
                 ukey = f"{actor}:{source}:{rid}"
                 if ukey in s["usage"]:
                     return {"ok": True, "duplicate": True}
                 entry = {"agent_id": actor, "source": source, "record_id": rid, "at": now,
-                         "input": number(args.get("input", 0), "input tokens"), "output": number(args.get("output", 0), "output tokens"),
+                         "input": number(args.get("input", 0), "input tokens (argument 'input')"), "output": number(args.get("output", 0), "output tokens (argument 'output')"),
                          "kind": "self_reported" if not args.get("verified_source") else "reported_metadata"}
                 s["usage"][ukey] = entry
                 data = {"agent_id": actor}
@@ -891,7 +906,11 @@ class Project:
             if bootstrap:
                 out["identity"] = {k: a[k] for k in ("id", "handle", "role", "workspace", "checkpoint", "pending", "direct_room")}
                 out["identity"].update(binding_fields(a))
-                out["tasks"] = [t for t in self.state["tasks"].values() if t["owner"] == actor]
+                owned = [t for t in self.state["tasks"].values() if t["owner"] == actor]
+                out["tasks"] = [t for t in owned if t["status"] != "done"]
+                out["completed_task_count"] = len(owned) - len(out["tasks"])
+                if out["completed_task_count"]:
+                    out["completed_tasks_hint"] = "Completed tasks are omitted; retrieve them with inspect tasks."
                 out["open_votes"] = [v for v in self.state["votes"].values() if v["status"] == "open" and actor in v["electorate"] and actor not in v["ballots"]]
                 out["room_guidance"] = copy.deepcopy(ROOM_GUIDANCE)
             # Never silently omit required shared context. Request an explicit larger

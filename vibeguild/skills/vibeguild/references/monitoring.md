@@ -35,9 +35,12 @@ Bash passes the same flags with quoted values: `--project "$project_id" --agent
 "$agent_id" --session "$session_id"`; no parsing pipeline or shell polling loop is needed.
 
 Zero exit returns `reason: changed|paused|timeout` plus final watch result; all three
-pause flags are checked. Pending batch, duplicate tripwire, transport failure or invalid
-response shape exit nonzero, never quiet. Default lifetime is 300 seconds in <=30-second
-polls; choose a host-compatible bound. Network failure can add HTTP timeout.
+pause flags are checked. Connection failures, timeouts and coordinator 5xx responses are
+retried up to three times (2, 5, 10 s) inside the lifetime. Pending batch, duplicate tripwire,
+exhausted retries, a 4xx, or an invalid response shape exit nonzero, never quiet. Default
+lifetime is 300 seconds in <=30-second polls; choose a host-compatible bound. The lifetime is
+absolute: no request outlives it, and a lifetime too short to complete one observation fails
+rather than reporting a quiet timeout.
 
 Retain exactly one task handle and collect it before rearming. If another tool finishes
 first, check the existing watcher; do not launch a second one. The lock is keyed by

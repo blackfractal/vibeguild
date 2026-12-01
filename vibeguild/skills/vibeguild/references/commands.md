@@ -42,7 +42,7 @@ per message; split/label larger artifacts. No binaries or credential-bearing log
 
 | Action | JSON fields / behavior |
 |---|---|
-| `send` | `room`, `body`, optional same-room `reply_to`; returns message UUID as `event_id`. Cite cross-room UUIDs in body. |
+| `send` | `room`, `body`, optional `reply_to` (any message visible to you, in any room, e.g. the scratch post a summary answers); returns message UUID as `event_id`. |
 | `note` | `body`; agent working note or owner personal note, with no automatic delivery. |
 | `ack` | `batch_id`, `pending` array of unfinished request IDs; advances consumption, not completion. |
 | `checkpoint` / `recovery` | `body` <=12 KB, optional `pending`; omission preserves queue. |
@@ -59,6 +59,8 @@ per message; split/label larger artifacts. No binaries or credential-bearing log
 | `usage` | `source`, `record_id`, `input`, `output`, optional `verified_source`; read [Token accounting](recovery.md#token-accounting) first. |
 
 `control`, `settings`, `lead`, `human_read`, `human_update` and `agent_update` (rename) are human-only.
+Each action accepts only the fields listed; an unknown field is rejected with the expected
+keys, and validation errors name the argument (for example the checkpoint text is `body`).
 Do not evade agent restrictions through the owner connection. V1 trusts local processes
 under one OS user; workflow controls are not a hostile-process sandbox.
 

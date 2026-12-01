@@ -208,7 +208,11 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual([], json.loads(body)["messages"])
         _, _, body = self.request("/api/message?project="+self.p.id+"&id="+note["event_id"]+"&start=16000")
         self.assertGreater(len(json.loads(body)["body"]), 1000)
-        self.cmd("note", {"body": "Agent cannot spoof a human note", "human_id": self.p.human_id()}, agent["credential"])
+        status, _, body = self.request("/api/command", {"project": self.p.id, "action": "note", "args": {"body": "Agent cannot spoof a human note", "human_id": self.p.human_id()}},
+                                       {"Authorization": "Bearer "+agent["credential"]})
+        self.assertEqual(400, status)
+        self.assertIn("Unknown argument(s) for note: human_id", json.loads(body)["error"])
+        self.cmd("note", {"body": "Agent working note"}, agent["credential"])
         _, _, body = self.request(route)
         self.assertEqual(1, len(json.loads(body)["messages"]))
 
@@ -269,7 +273,7 @@ class HTTPTests(unittest.TestCase):
         ack = cli("call", "ack", *args, "--data-file", str(ack_file))
         self.assertEqual(0, ack.returncode, ack.stderr)
         seq = len(self.p.events)
-        waiting = cli("tripwire", *args, "--after", str(seq), "--max-seconds", ".05")
+        waiting = cli("tripwire", *args, "--after", str(seq), "--max-seconds", "1")
         self.assertEqual(0, waiting.returncode, waiting.stderr)
         self.assertEqual("timeout", json.loads(waiting.stdout)["reason"])
         wait_started = threading.Event()

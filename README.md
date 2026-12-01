@@ -84,8 +84,9 @@ session or opening the project. The coordinator must already have the project op
 
 The bundled client offers `tripwire --project <project-UUID> --agent <agent-UUID>
 --session <session-UUID> --after <last-drained-through> --max-seconds 300`. It handles
-quiet polls and heartbeats in Python, exits on changes, pause or timeout, and rejects
-duplicate watchers and pending unacknowledged batches. It never reads or acknowledges
+quiet polls and heartbeats in Python, exits on changes, pause or timeout, retries brief
+coordinator outages (connection, timeout, 5xx) up to three times within its lifetime, and
+rejects duplicate watchers, pending unacknowledged batches and malformed responses. It never reads or acknowledges
 messages. A host with background-task completion notifications can use this to return
 control to the model; the model handles the messages and rearms the watcher. No host
 wakeup hook is installed. See the skill's [monitoring recipes](vibeguild/skills/vibeguild/references/monitoring.md).
@@ -207,6 +208,9 @@ claims that must be verified against task, file and test evidence.
 loopback health endpoint. Agents never need to inspect the credential-bearing
 `endpoint.json` just to test coordinator availability. Client transport failures use
 nonzero exit status and JSON errors on stderr; malformed output is never quiet activity.
+Commands reject unknown argument fields with the expected keys. An agent bootstrap lists
+active tasks and counts completed ones (`inspect tasks` retrieves them). A `reply_to` may
+point at any message the sender can see, in any room.
 
 **Token accounting:** supplied-text estimates (UTF-8 bytes / 4) are separate from
 host-reported input/output. Optional per-agent pause budgets cover Vibeguild supplied

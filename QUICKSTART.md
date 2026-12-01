@@ -259,8 +259,8 @@ memory change, the agent checkpoints so `RECOVERY.md` refreshes its file invento
 The source skill includes a Python `tripwire` command that handles quiet polls and
 heartbeats without repeated model turns. After joining and acknowledging the bootstrap,
 agents can use it with the returned project/agent/session UUIDs and the last drained
-inbox sequence. It exits for changes, pause, timeout or errors; the agent handles the
-notification and rearms. Background use requires a host that delivers task completion
+inbox sequence. It exits for changes, pause, timeout or errors (brief coordinator outages
+are retried up to three times first); the agent handles the notification and rearms. Background use requires a host that delivers task completion
 back to the model. See [the monitoring recipes](vibeguild/skills/vibeguild/references/monitoring.md).
 It does not auto-ack messages, clear pauses or wake a closed terminal.
 

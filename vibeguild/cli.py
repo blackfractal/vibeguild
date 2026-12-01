@@ -4,12 +4,16 @@ import argparse
 import json
 import os
 import shutil
+import socket
 import sys
+import threading
+import time
 import uuid
+import http.client
 import urllib.error
 import urllib.request
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from .core import Project, Problem, atomic, uid
 from .server import home, make_server
@@ -17,18 +21,61 @@ from .monitor import tripwire
 from .templates import read_snapshot, save_snapshot, snapshot_path, validate_binding
 
 
-def request(endpoint, route, body, credential=None):
+def request(endpoint, route, body, credential=None, timeout=55, deadline=None):
+    """POST JSON. Failures carry kind transport/server/client/malformed; deadline (time.monotonic) bounds total wall time."""
+    remaining = timeout if deadline is None else min(timeout, deadline - time.monotonic())
+    url = urlsplit(endpoint["url"])
     raw = json.dumps(body).encode()
-    req = urllib.request.Request(endpoint["url"] + route, data=raw, headers={"Content-Type": "application/json", "Authorization": "Bearer " + (credential or endpoint["credential"])})
+    status, payload, expired, timer, sock = None, b"", threading.Event(), None, None
     try:
-        with urllib.request.urlopen(req, timeout=55) as response:
-            return json.load(response)
-    except urllib.error.HTTPError as exc:
-        with exc:
-            detail = json.load(exc)
-        raise Problem(detail.get("error", str(exc)), exc.code)
-    except urllib.error.URLError as exc:
-        raise Problem("Coordinator unavailable. Start 'vibeguild serve'; do not repeatedly post presence questions. " + str(exc.reason))
+        if remaining <= 0:
+            raise TimeoutError("request deadline reached")
+        # The socket timeout bounds each blocking operation; the timer bounds the whole exchange, including
+        # header and chunk-framing reads that a slow sender could otherwise stretch byte by byte.
+        conn = http.client.HTTPConnection(url.hostname, url.port, timeout=remaining)
+        try:
+            conn.connect()
+            sock = conn.sock
+            def interrupt():
+                expired.set()
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            timer = threading.Timer(max(0, (deadline - time.monotonic()) if deadline is not None else timeout), interrupt)
+            timer.daemon = True
+            timer.start()
+            conn.request("POST", url.path.rstrip("/") + route, raw, {"Content-Type": "application/json", "Authorization": "Bearer " + (credential or endpoint["credential"])})
+            response = conn.getresponse()
+            try:
+                status = response.status
+                payload = response.read()
+            finally:
+                response.close()
+            if expired.is_set():
+                raise TimeoutError("request deadline reached")
+        finally:
+            if timer is not None:
+                timer.cancel()
+                timer.join()
+            conn.close()
+            if sock is not None:
+                sock.close()
+    except (OSError, http.client.HTTPException) as exc:
+        if status is not None and 400 <= status < 500:
+            raise Problem(f"HTTP {status}; the error body could not be read", status, "client")
+        reason = "request deadline reached" if expired.is_set() else str(exc) or type(exc).__name__
+        raise Problem("Coordinator unavailable. Start 'vibeguild serve'; do not repeatedly post presence questions. " + reason, 503, "transport")
+    try:
+        result = json.loads(payload)
+    except ValueError:
+        result = None
+    if status >= 400:
+        message = result.get("error", f"HTTP {status}") if isinstance(result, dict) else f"HTTP {status} without a JSON error body"
+        raise Problem(message, status, "server" if status >= 500 else "client")
+    if result is None:
+        raise Problem("Malformed coordinator response (not JSON)", 502, "malformed")
+    return result
 
 
 def public_templates(template_id=None):

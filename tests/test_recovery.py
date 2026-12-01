@@ -30,7 +30,9 @@ class RecoveryTests(unittest.TestCase):
     def test_checkpoint_updates_only_own_brief_and_keeps_pending(self):
         other = recovery_path(self.p, self.b["agent_id"]).read_text("utf-8")
         self.p.command("checkpoint", {"body": "Next: validate parser errors", "pending": ["request-1"]}, self.a["credential"])
-        result = self.p.command("recovery", {"body": "Next: inspect test_parser.py", "agent_id": self.b["agent_id"]}, self.a["credential"])
+        with self.assertRaisesRegex(Problem, "Unknown argument.*agent_id"):
+            self.p.command("recovery", {"body": "Next: inspect test_parser.py", "agent_id": self.b["agent_id"]}, self.a["credential"])
+        result = self.p.command("recovery", {"body": "Next: inspect test_parser.py"}, self.a["credential"])
         card = Path(result["recovery_file"]).read_text("utf-8")
         self.assertIn("inspect test_parser.py", card)
         self.assertIn("request-1", card)
